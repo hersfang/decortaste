@@ -34,7 +34,20 @@ const STORE_FACTS = `## Store facts
 
 // ---------- helpers ----------
 const UA = 'Mozilla/5.0 (compatible; DecorTaste-Edge/1.0; +https://decortaste.com/agents/llms.txt)';
-const originFetch = (u, init = {}) => fetch(u, { ...init, headers: { 'user-agent': UA, ...(init.headers || {}) } });
+// Origin fetch with a UA, one retry on bot-protection/rate-limit answers, and an edge cache for
+// GET requests (ttl seconds) so agent endpoints hit the store as little as possible.
+async function originFetch(u, init = {}, ttl = 0) {
+  const req = new Request(u, { ...init, headers: { 'user-agent': UA, ...(init.headers || {}) } });
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const key = new Request(req.url + (req.url.includes('?') ? '&' : '?') + '__edge=' + encodeURIComponent(req.headers.get('accept') || ''), { method: 'GET' });
+  if (ttl && cache) { const hit = await cache.match(key); if (hit) return hit; }
+  let r = await fetch(req.clone());
+  const bad = x => [403, 429, 430, 503].includes(x.status) || (x.status === 200 && /json|plain|markdown/.test(req.headers.get('accept') || '') && /text\/html/.test(x.headers.get('content-type') || '') && !/view=md/.test(req.url));
+  if (bad(r)) { await new Promise(res => setTimeout(res, 600)); r = await fetch(req.clone()); }
+  if (bad(r)) return new Response('origin unavailable', { status: 503 });
+  if (ttl && cache && r.ok) { const copy = new Response(r.clone().body, r); copy.headers.set('cache-control', `public, max-age=${ttl}`); await cache.put(key, copy); }
+  return r;
+}
 const json = (o, status = 200, type = 'application/json; charset=utf-8', extra = {}) =>
   new Response(JSON.stringify(o, null, 2), { status, headers: { 'content-type': type, 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300', ...extra } });
 const md = (text, status = 200, extra = {}) =>
@@ -95,7 +108,7 @@ async function markdownFor(req, url) {
   const isPolicy = htmlPath.startsWith('/policies/');
   if (!isPolicy) src.searchParams.set('view', 'md');
   const headers = { accept: 'text/html' };
-  const r = await originFetch(src.toString(), { headers, redirect: 'follow' });
+  const r = await originFetch(src.toString(), { headers, redirect: 'follow' }, 300);
   if (r.status === 404) return notFoundMd(url.pathname);
   if (!r.ok) return null;
   let body;
@@ -106,11 +119,13 @@ async function markdownFor(req, url) {
     if (body.startsWith('<')) return null; // template missing – fall back to HTML
     // Section-built pages have no rich-text body: take the text from the rendered page instead.
     if (htmlPath.startsWith('/pages/') && body.split('## Shopping at')[0].length < 400) {
-      const page = await originFetch(ORIGIN + htmlPath, { headers });
+      const page = await originFetch(ORIGIN + htmlPath, { headers }, 600);
       if (page.ok) {
-        const extracted = await htmlMainToMd(page);
-        const title = body.split('\n')[0];
-        body = `${title}\n\n${extracted.replace(/^# .*\n+/, '')}\n${body.slice(body.indexOf('## Shopping at'))}`;
+        const extracted = (await htmlMainToMd(page)).replace(/^# .*\n+/, '');
+        if (extracted.length > 200) {
+          const title = body.split('\n')[0];
+          body = `${title}\n\n${extracted}\n${body.slice(body.indexOf('## Shopping at'))}`;
+        }
       }
     }
   }
@@ -438,14 +453,14 @@ async function handleDocsMcp(req, url) {
 }
 
 // ---------- feeds and llms indexes ----------
-async function shopJson(path) { const r = await originFetch(ORIGIN + path, { headers: { accept: 'application/json' } }); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
+async function shopJson(path, ttl = 3600) { const r = await originFetch(ORIGIN + path, { headers: { accept: 'application/json' } }, ttl); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
 async function allCollections() {
   const out = [];
   for (let p = 1; p <= 4; p++) { const d = await shopJson(`/collections.json?limit=250&page=${p}`); if (!d.collections?.length) break; out.push(...d.collections); if (d.collections.length < 250) break; }
   return out;
 }
 async function productPages() {
-  const r = await originFetch(`${ORIGIN}/collections/all?view=md`, { headers: { accept: 'text/html' } });
+  const r = await originFetch(`${ORIGIN}/collections/all?view=md`, { headers: { accept: 'text/html' } }, 3600);
   const m = (await r.text()).match(/\((\d+) total/);
   return Math.max(1, Math.ceil((m ? +m[1] : 250) / 250));
 }
@@ -483,15 +498,17 @@ function agentsLlms() {
   return `# ${SHOP} – agent integrations\n\n> Machine interfaces for ${ORIGIN}. All are free and need no credentials.\n\n## Interfaces\n- [Shopping MCP server](${MCP_SHOP}/server-card): ${MCP_SHOP} – catalog search, cart, checkout\n- [Store docs MCP server](${MCP_DOCS}/server-card): ${MCP_DOCS} – shipping, returns, policies\n- [NLWeb /ask](${ORIGIN}/openapi.json): POST ${ORIGIN}/ask\n- [A2A agent card](${ORIGIN}/.well-known/agent-card.json): ${ORIGIN}/a2a\n- [Agent resource catalog (ARD)](${ORIGIN}/.well-known/ard.json)\n- [API catalog (RFC 9727)](${ORIGIN}/.well-known/api-catalog)\n- [Authentication](${ORIGIN}/auth.md) · [Pricing](${ORIGIN}/pricing.md)\n- [Schema Feeds](${ORIGIN}/schemamap.xml)\n- [Agent kit on GitHub: AGENTS.md, skill, plugin](${GITHUB})\n`;
 }
 async function rootLlms() {
-  const r = await originFetch(`${ORIGIN}/llms.txt`, { headers: { accept: 'text/plain' } });
-  const base = r.ok ? (await r.text()).trimEnd() : `# ${SHOP}\n\n> Home decor, lighting and furniture store shipping free to the US.`;
+  const r = await originFetch(`${ORIGIN}/llms.txt`, { headers: { accept: 'text/plain' } }, 3600);
+  if (!r.ok) return fetch(`${ORIGIN}/llms.txt`);
+  const base = (await r.text()).trimEnd();
   const extra = `\n\n## Section indexes\n- [Collections](${ORIGIN}/collections/llms.txt): every product collection\n- [Store information](${ORIGIN}/pages/llms.txt): shipping, returns, FAQ, policies\n- [Agent integrations](${ORIGIN}/agents/llms.txt): MCP servers, NLWeb, A2A, feeds\n\n## Markdown\n- Add \`.md\` to any page URL (home: ${ORIGIN}/index.md) or send \`Accept: text/markdown\`.\n`;
   return new Response(base + extra, { headers: { 'content-type': 'text/markdown; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600' } });
 }
 async function robots() {
-  const r = await originFetch(`${ORIGIN}/robots.txt`, { headers: { accept: 'text/plain' } });
-  if (!r.ok) return fetch(`${ORIGIN}/robots.txt`);
-  const base = (await r.text()).trimEnd();
+  const r = await originFetch(`${ORIGIN}/robots.txt`, { headers: { accept: 'text/plain' } }, 3600);
+  const base = r.ok ? (await r.text()).trimEnd() : '';
+  // Only extend a real robots.txt; otherwise hand the original through untouched.
+  if (!/^(#|user-agent)/im.test(base) || /<html/i.test(base)) return fetch(`${ORIGIN}/robots.txt`);
   return txt(`${base}\n\n# Schema Feeds\nschemamap: ${ORIGIN}/schemamap.xml\n`);
 }
 
