@@ -274,7 +274,7 @@ const openapi = {
   openapi: '3.1.0',
   info: {
     title: 'Decor Taste agent API', version: '1.0.0',
-    description: 'Read-only REST API (v1), NLWeb search and product feeds for decortaste.com. No authentication required. Versioning: the major version is in the URL path (/v1); breaking changes ship as /v2 and /v1 stays available for at least 12 months after /v2 is announced. Rate limit: 120 requests per minute per client IP, reported with RFC RateLimit headers. Errors use a typed JSON error object.',
+    description: 'Read-only REST API (v1), NLWeb search and product feeds for decortaste.com. No authentication required. Versioning: the major version is in the URL path (/v1); breaking changes ship as /v2 and /v1 stays available for at least 12 months after /v2 is announced. Rate limit: about 120 requests per minute per client IP, enforced best-effort at each edge location and reported with RFC RateLimit headers. Errors use a typed JSON error object.',
     contact: { email: 'hello@decortaste.com', url: `${ORIGIN}/docs` }, license: { name: 'MIT', url: `${GITHUB}/blob/main/LICENSE` },
   },
   externalDocs: { url: `${ORIGIN}/docs` },
@@ -543,7 +543,7 @@ const decCursor = c => { try { const m = atob(c).match(/^p:(\d+)$/); return m &&
 function apiProduct(p, full = false) {
   const vs = p.variants || [], v = vs[0] || {};
   const o = { handle: p.handle, title: p.title, url: `${ORIGIN}/products/${p.handle}`, markdown_url: `${ORIGIN}/products/${p.handle}.md`, vendor: p.vendor || undefined, product_type: p.product_type || undefined, tags: Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',').map(t => t.trim()).filter(Boolean), price: { amount: v.price, currency: 'USD', compare_at: v.compare_at_price || null }, available: vs.some(x => x.available), image: p.images?.[0]?.src || null };
-  if (full) { o.variants = vs.map(x => ({ id: x.id, title: x.title, sku: x.sku || null, price: x.price, available: !!x.available })); o.description = (p.body_html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
+  if (full) { o.variants = vs.map(x => ({ id: x.id, title: x.title, sku: x.sku || null, price: x.price, available: !!x.available })); o.description = decode((p.body_html || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(); }
   return o;
 }
 function intParam(url, name, def, min, max) {
@@ -569,7 +569,7 @@ async function handleApi(req, url) {
       const d = await shopJson(`/${isP ? 'products' : 'collections'}.json?limit=${limit}&page=${page}`, 600);
       const items = (isP ? d.products : d.collections) || [];
       const data = isP ? items.map(x => apiProduct(x)) : items.map(x => ({ handle: x.handle, title: x.title, url: `${ORIGIN}/collections/${x.handle}`, products_count: x.products_count ?? null, image: x.image?.src || null }));
-      const more = items.length === limit;
+      const more = items.length === limit && page < 1000;
       return out({ data, pagination: { next_cursor: more ? encCursor(page + 1) : null, has_more: more, limit } });
     }
     const m = p.match(/^\/v1\/products\/([a-z0-9][a-z0-9-]*)$/i);
@@ -581,6 +581,7 @@ async function handleApi(req, url) {
       prod.images = (prod.images || []).map(src => ({ src: src.startsWith('//') ? 'https:' + src : src }));
       prod.variants = (prod.variants || []).map(v => ({ ...v, price: (v.price / 100).toFixed(2), compare_at_price: v.compare_at_price ? (v.compare_at_price / 100).toFixed(2) : null }));
       prod.body_html = prod.description;
+      prod.product_type = prod.type;
       return out({ data: apiProduct(prod, true) });
     }
     if (p === '/v1/search') {
@@ -594,7 +595,8 @@ async function handleApi(req, url) {
     return apiError(404, 'not_found', `Unknown endpoint ${p}.`, rl);
   } catch (e) {
     console.log(JSON.stringify({ apiError: String(e), path: p }));
-    return apiError(503, 'upstream_unavailable', 'The store did not answer.', rl);
+    if (/^\d{3} \//.test(e?.message || '') || /search \d{3}/.test(e?.message || '')) return apiError(503, 'upstream_unavailable', 'The store did not answer.', rl);
+    return apiError(500, 'internal_error', 'Unexpected error.', rl);
   }
 }
 
@@ -627,7 +629,7 @@ ${row('GET', '/v1/health', 'API status and version')}
 <h3 id="versioning">Versioning</h3>
 <p>The major version is in the path (<code>/v1</code>) and every response carries <code>API-Version: 1</code>. Breaking changes ship as <code>/v2</code>; <code>/v1</code> stays available for at least 12 months after a new version is announced here. Additive changes (new fields) can appear in v1 at any time.</p>
 <h3 id="rate-limits">Rate limits</h3>
-<p>120 requests per minute per client IP. Every response has <code>RateLimit-Policy: 120;w=60</code> and <code>RateLimit: limit=120, remaining=…, reset=…</code>. Over the limit you get HTTP 429 with <code>Retry-After</code>.</p>
+<p>About 120 requests per minute per client IP, enforced best-effort at each edge location. Every response has <code>RateLimit-Policy: 120;w=60</code> and <code>RateLimit: limit=120, remaining=…, reset=…</code>. Over the limit you get HTTP 429 with <code>Retry-After</code>.</p>
 <h3 id="errors">Errors</h3>
 <p>Errors are JSON: <code>{"error": {"code": "not_found", "message": "…", "hint": "…", "docs": "…"}}</code>. Codes: <code>invalid_parameter</code> (400), <code>not_found</code> (404), <code>method_not_allowed</code> (405), <code>rate_limited</code> (429), <code>upstream_unavailable</code> (503), <code>internal_error</code> (500).</p>
 <h2 id="agents">Agent interfaces</h2>
@@ -782,7 +784,7 @@ export default {
       if (p === '/') {
         h.append('link', `<${ORIGIN}/docs>; rel="service-doc", <${ORIGIN}/.well-known/api-catalog>; rel="api-catalog"`);
         let done = false;
-        const rw = new HTMLRewriter().on('footer', { element(e) { if (!done) { done = true; e.append('<p class="dt-dev-link" style="text-align:center;font-size:12px;margin:8px 0"><a href="/docs">API &amp; agent docs</a></p>', { html: true }); } } });
+        const rw = new HTMLRewriter().on('body', { element(e) { if (!done) { done = true; e.append('<p class="dt-dev-link" style="text-align:center;font-size:12px;margin:8px 0"><a href="/docs">API &amp; agent docs</a></p>', { html: true }); } } });
         return rw.transform(new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h }));
       }
       return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
