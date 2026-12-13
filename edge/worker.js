@@ -33,6 +33,8 @@ const STORE_FACTS = `## Store facts
 - Operated by KOL DEALS LTD, Louki Akrita 4, Pediaios Building, Floor 4, Flat 406, Ayios Andreas, 1100 Nicosia, Cyprus`;
 
 // ---------- helpers ----------
+const UA = 'Mozilla/5.0 (compatible; DecorTaste-Edge/1.0; +https://decortaste.com/agents/llms.txt)';
+const originFetch = (u, init = {}) => fetch(u, { ...init, headers: { 'user-agent': UA, ...(init.headers || {}) } });
 const json = (o, status = 200, type = 'application/json; charset=utf-8', extra = {}) =>
   new Response(JSON.stringify(o, null, 2), { status, headers: { 'content-type': type, 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300', ...extra } });
 const md = (text, status = 200, extra = {}) =>
@@ -92,8 +94,8 @@ async function markdownFor(req, url) {
   url.searchParams.forEach((v, k) => { if (k !== 'view') src.searchParams.set(k, v); });
   const isPolicy = htmlPath.startsWith('/policies/');
   if (!isPolicy) src.searchParams.set('view', 'md');
-  const headers = { accept: 'text/html', 'user-agent': 'DecorTaste-Edge/1.0 (markdown)' };
-  const r = await fetch(src.toString(), { headers, redirect: 'follow' });
+  const headers = { accept: 'text/html' };
+  const r = await originFetch(src.toString(), { headers, redirect: 'follow' });
   if (r.status === 404) return notFoundMd(url.pathname);
   if (!r.ok) return null;
   let body;
@@ -104,7 +106,7 @@ async function markdownFor(req, url) {
     if (body.startsWith('<')) return null; // template missing – fall back to HTML
     // Section-built pages have no rich-text body: take the text from the rendered page instead.
     if (htmlPath.startsWith('/pages/') && body.split('## Shopping at')[0].length < 400) {
-      const page = await fetch(ORIGIN + htmlPath, { headers });
+      const page = await originFetch(ORIGIN + htmlPath, { headers });
       if (page.ok) {
         const extracted = await htmlMainToMd(page);
         const title = body.split('\n')[0];
@@ -314,7 +316,7 @@ async function searchProducts(text, limit = 10) {
   u.searchParams.set('resources[type]', 'product');
   u.searchParams.set('resources[limit]', String(Math.min(limit, 10)));
   u.searchParams.set('resources[options][unavailable_products]', 'last');
-  const r = await fetch(u.toString(), { headers: { accept: 'application/json' } });
+  const r = await originFetch(u.toString(), { headers: { accept: 'application/json' } });
   if (!r.ok) throw new Error(`search ${r.status}`);
   const data = await r.json();
   return (data?.resources?.results?.products || []).map(p => ({
@@ -436,14 +438,14 @@ async function handleDocsMcp(req, url) {
 }
 
 // ---------- feeds and llms indexes ----------
-async function shopJson(path) { const r = await fetch(ORIGIN + path, { headers: { accept: 'application/json' } }); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
+async function shopJson(path) { const r = await originFetch(ORIGIN + path, { headers: { accept: 'application/json' } }); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
 async function allCollections() {
   const out = [];
   for (let p = 1; p <= 4; p++) { const d = await shopJson(`/collections.json?limit=250&page=${p}`); if (!d.collections?.length) break; out.push(...d.collections); if (d.collections.length < 250) break; }
   return out;
 }
 async function productPages() {
-  const r = await fetch(`${ORIGIN}/collections/all?view=md`, { headers: { accept: 'text/html' } });
+  const r = await originFetch(`${ORIGIN}/collections/all?view=md`, { headers: { accept: 'text/html' } });
   const m = (await r.text()).match(/\((\d+) total/);
   return Math.max(1, Math.ceil((m ? +m[1] : 250) / 250));
 }
@@ -481,13 +483,14 @@ function agentsLlms() {
   return `# ${SHOP} – agent integrations\n\n> Machine interfaces for ${ORIGIN}. All are free and need no credentials.\n\n## Interfaces\n- [Shopping MCP server](${MCP_SHOP}/server-card): ${MCP_SHOP} – catalog search, cart, checkout\n- [Store docs MCP server](${MCP_DOCS}/server-card): ${MCP_DOCS} – shipping, returns, policies\n- [NLWeb /ask](${ORIGIN}/openapi.json): POST ${ORIGIN}/ask\n- [A2A agent card](${ORIGIN}/.well-known/agent-card.json): ${ORIGIN}/a2a\n- [Agent resource catalog (ARD)](${ORIGIN}/.well-known/ard.json)\n- [API catalog (RFC 9727)](${ORIGIN}/.well-known/api-catalog)\n- [Authentication](${ORIGIN}/auth.md) · [Pricing](${ORIGIN}/pricing.md)\n- [Schema Feeds](${ORIGIN}/schemamap.xml)\n- [Agent kit on GitHub: AGENTS.md, skill, plugin](${GITHUB})\n`;
 }
 async function rootLlms() {
-  const r = await fetch(`${ORIGIN}/llms.txt`, { headers: { accept: 'text/plain' } });
+  const r = await originFetch(`${ORIGIN}/llms.txt`, { headers: { accept: 'text/plain' } });
   const base = r.ok ? (await r.text()).trimEnd() : `# ${SHOP}\n\n> Home decor, lighting and furniture store shipping free to the US.`;
   const extra = `\n\n## Section indexes\n- [Collections](${ORIGIN}/collections/llms.txt): every product collection\n- [Store information](${ORIGIN}/pages/llms.txt): shipping, returns, FAQ, policies\n- [Agent integrations](${ORIGIN}/agents/llms.txt): MCP servers, NLWeb, A2A, feeds\n\n## Markdown\n- Add \`.md\` to any page URL (home: ${ORIGIN}/index.md) or send \`Accept: text/markdown\`.\n`;
   return new Response(base + extra, { headers: { 'content-type': 'text/markdown; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600' } });
 }
 async function robots() {
-  const r = await fetch(`${ORIGIN}/robots.txt`);
+  const r = await originFetch(`${ORIGIN}/robots.txt`, { headers: { accept: 'text/plain' } });
+  if (!r.ok) return fetch(`${ORIGIN}/robots.txt`);
   const base = (await r.text()).trimEnd();
   return txt(`${base}\n\n# Schema Feeds\nschemamap: ${ORIGIN}/schemamap.xml\n`);
 }
@@ -514,6 +517,12 @@ async function route(req, url) {
     case '/collections/llms.txt': return collectionsLlms();
     case '/pages/llms.txt': return pagesLlms();
     case '/agents/llms.txt': return md(agentsLlms(), 200, { 'content-type': 'text/plain; charset=utf-8' });
+    case '/__edge/diag': {
+      const paths = ['/robots.txt', '/llms.txt', '/collections.json?limit=1', '/products.json?limit=1', '/pages/about-us', '/search/suggest.json?q=lamp'];
+      const res = {};
+      for (const pa of paths) { const r = await originFetch(ORIGIN + pa); res[pa] = r.status + ' ' + (r.headers.get('content-type') || ''); }
+      return json(res, 200, undefined, { 'cache-control': 'no-store' });
+    }
     case '/ask': return handleAsk(req, url);
     case '/a2a': return handleA2A(req);
   }
