@@ -178,6 +178,8 @@ const ardEntries = [
   { identifier: 'urn:air:decortaste.com:skill:shop-decortaste', displayName: 'Shop Decor Taste (agent skill)', type: 'text/markdown', url: 'https://raw.githubusercontent.com/hersfang/decortaste/main/skills/shop-decortaste/SKILL.md', description: 'Agent skill describing how to shop decortaste.com.', representativeQueries: ['buy home decor from Decor Taste', 'compare lamps at Decor Taste'] },
   { identifier: 'urn:air:decortaste.com:plugin:decortaste', displayName: 'Decor Taste agent plugin', type: 'application/json', url: 'https://raw.githubusercontent.com/hersfang/decortaste/main/plugin.json', description: 'Agent Plugin bundling the Decor Taste skill and MCP servers.', representativeQueries: ['install the Decor Taste shopping plugin'] },
 ];
+const TRUST = { identity: `did:web:${HOST}`, publisher: 'KOL DEALS LTD', verificationMethod: `did:web:${HOST}#${WBA_KEY.kid}`, provenance: { source: GITHUB, license: 'MIT' } };
+for (const e of ardEntries) e.trustManifest = TRUST;
 const ard = {
   '@context': 'https://agenticresourcediscovery.org/context/v1',
   version: '1.0',
@@ -186,6 +188,7 @@ const ard = {
   entries: ardEntries,
 };
 const aiCatalog = {
+  specVersion: '1.0',
   version: '1.0',
   name: SHOP,
   url: ORIGIN,
@@ -199,6 +202,41 @@ const aiCatalog = {
   skills: [{ name: 'shop-decortaste', url: ardEntries[4].url }],
   entries: ardEntries,
 };
+const didDoc = {
+  '@context': ['https://www.w3.org/ns/did/v1', 'https://w3id.org/security/suites/jws-2020/v1'],
+  id: `did:web:${HOST}`,
+  alsoKnownAs: [ORIGIN, GITHUB],
+  verificationMethod: [{ id: `did:web:${HOST}#${WBA_KEY.kid}`, type: 'JsonWebKey2020', controller: `did:web:${HOST}`, publicKeyJwk: { kty: WBA_KEY.kty, crv: WBA_KEY.crv, x: WBA_KEY.x } }],
+  assertionMethod: [`did:web:${HOST}#${WBA_KEY.kid}`],
+  service: [{ id: `did:web:${HOST}#ard`, type: 'AgentResourceDiscovery', serviceEndpoint: `${ORIGIN}/.well-known/ard.json` }],
+};
+const skillsIndex = {
+  $schema: 'https://agentskills.io/schemas/index.v1.json',
+  version: '1.0',
+  publisher: { name: SHOP, url: ORIGIN },
+  skills: [
+    { name: 'shop-decortaste', description: 'Shop decortaste.com: search the home decor, lighting and furniture catalog, read product details, answer shipping and return questions, and build a cart for checkout (US only).', url: `${ORIGIN}/.well-known/agent-skills/shop-decortaste/SKILL.md`, source: 'https://raw.githubusercontent.com/hersfang/decortaste/main/skills/shop-decortaste/SKILL.md', tags: ['shopping', 'home decor', 'ecommerce'] },
+  ],
+};
+const skillMd = `---
+name: shop-decortaste
+description: Shop decortaste.com (US home decor, lighting, furniture). Use when a user wants to find, compare or buy home decor products, or asks about Decor Taste shipping and returns.
+---
+
+# Shop Decor Taste
+
+## When to use
+- The user wants home decor, lamps and lighting, furniture, kitchen & dining, outdoor or pet products shipped to a US address.
+- The user asks about a Decor Taste order, shipping cost, delivery time or returns.
+
+## How
+1. Search: shopping MCP server ${MCP_SHOP} (tool search_catalog), or GET ${ORIGIN}/v1/search?q=..., or POST ${ORIGIN}/ask.
+2. Details: GET ${ORIGIN}/v1/products/{handle} or add .md to a product URL.
+3. Policies: docs MCP server ${MCP_DOCS} (search_docs, fetch_doc).
+4. Buy: build the cart with the shopping MCP server; the shopper pays on Shopify checkout. Never enter payment details for the shopper.
+
+${STORE_FACTS}
+`;
 const mcpJson = { servers: aiCatalog.servers.map(s => ({ name: s.name, title: s.title, url: s.url, transport: s.transport, card: s.card })) };
 const agentCard = {
   protocolVersion: '0.3.0',
@@ -220,26 +258,60 @@ const agentCard = {
 };
 const apiCatalog = {
   linkset: [
+    { anchor: `${ORIGIN}/.well-known/api-catalog`, item: [{ href: `${ORIGIN}/v1`, type: 'application/json', title: 'Decor Taste REST API v1' }, { href: `${ORIGIN}/ask`, title: 'NLWeb ask' }, { href: MCP_SHOP, title: 'Shopping MCP server' }, { href: MCP_DOCS, title: 'Store docs MCP server' }, { href: `${ORIGIN}/a2a`, title: 'A2A agent' }] },
+    { anchor: `${ORIGIN}/v1`, 'service-desc': [{ href: `${ORIGIN}/openapi.json`, type: 'application/openapi+json' }], 'service-doc': [{ href: `${ORIGIN}/docs`, type: 'text/html' }], status: [{ href: `${ORIGIN}/v1/health`, type: 'application/json' }] },
     { anchor: `${ORIGIN}/ask`, 'service-desc': [{ href: `${ORIGIN}/openapi.json`, type: 'application/openapi+json' }], 'service-doc': [{ href: `${ORIGIN}/auth.md`, type: 'text/markdown' }, { href: GITHUB, type: 'text/html' }], status: [{ href: `${ORIGIN}/`, type: 'text/html' }] },
     { anchor: MCP_SHOP, 'service-desc': [{ href: `${MCP_SHOP}/server-card`, type: 'application/json' }], 'service-doc': [{ href: `${ORIGIN}/auth.md`, type: 'text/markdown' }] },
     { anchor: MCP_DOCS, 'service-desc': [{ href: `${MCP_DOCS}/server-card`, type: 'application/json' }], 'service-doc': [{ href: `${ORIGIN}/auth.md`, type: 'text/markdown' }] },
     { anchor: `${ORIGIN}/a2a`, 'service-desc': [{ href: `${ORIGIN}/.well-known/agent-card.json`, type: 'application/json' }] },
   ],
 };
+const ERR_REF = { $ref: '#/components/schemas/Error' };
+const errResp = d => ({ description: d, headers: { RateLimit: { $ref: '#/components/headers/RateLimit' } }, content: { 'application/json': { schema: ERR_REF } } });
+const stdErrors = { 400: errResp('Invalid parameter'), 404: errResp('Not found'), 429: { ...errResp('Rate limit exceeded'), headers: { 'Retry-After': { schema: { type: 'integer' } }, RateLimit: { $ref: '#/components/headers/RateLimit' } } }, 500: errResp('Server error'), 503: errResp('Store temporarily unavailable') };
+const okResp = (d, ref) => ({ description: d, headers: { RateLimit: { $ref: '#/components/headers/RateLimit' }, 'RateLimit-Policy': { $ref: '#/components/headers/RateLimitPolicy' } }, content: { 'application/json': { schema: { $ref: `#/components/schemas/${ref}` } } } });
 const openapi = {
   openapi: '3.1.0',
-  info: { title: 'Decor Taste agent API', version: '1.0.0', description: 'Natural-language product search (NLWeb) and product feeds for decortaste.com. No authentication required.', contact: { email: 'hello@decortaste.com', url: ORIGIN } },
+  info: {
+    title: 'Decor Taste agent API', version: '1.0.0',
+    description: 'Read-only REST API (v1), NLWeb search and product feeds for decortaste.com. No authentication required. Versioning: the major version is in the URL path (/v1); breaking changes ship as /v2 and /v1 stays available for at least 12 months after /v2 is announced. Rate limit: 120 requests per minute per client IP, reported with RFC RateLimit headers. Errors use a typed JSON error object.',
+    contact: { email: 'hello@decortaste.com', url: `${ORIGIN}/docs` }, license: { name: 'MIT', url: `${GITHUB}/blob/main/LICENSE` },
+  },
+  externalDocs: { url: `${ORIGIN}/docs` },
   servers: [{ url: ORIGIN }],
   paths: {
+    '/v1/products': { get: { summary: 'List products (cursor pagination)', operationId: 'listProducts', parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } }, { name: 'cursor', in: 'query', description: 'next_cursor from the previous page', schema: { type: 'string' } }], responses: { 200: okResp('A page of products', 'ProductPage'), ...stdErrors } } },
+    '/v1/products/{handle}': { get: { summary: 'Get one product', operationId: 'getProduct', parameters: [{ name: 'handle', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: okResp('The product', 'ProductResult'), ...stdErrors } } },
+    '/v1/collections': { get: { summary: 'List collections (cursor pagination)', operationId: 'listCollections', parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } }, { name: 'cursor', in: 'query', schema: { type: 'string' } }], responses: { 200: okResp('A page of collections', 'CollectionPage'), ...stdErrors } } },
+    '/v1/search': { get: { summary: 'Search products by text', operationId: 'searchProducts', parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1 } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 10 } }], responses: { 200: okResp('Matching products', 'SearchResult'), ...stdErrors } } },
+    '/v1/health': { get: { summary: 'API status', operationId: 'health', responses: { 200: okResp('Status', 'Health') } } },
     '/ask': {
       post: {
         summary: 'NLWeb natural-language search', operationId: 'ask',
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['query'], properties: { query: { type: 'object', required: ['text'], properties: { text: { type: 'string', description: 'What the shopper is looking for' } } }, prefer: { type: 'object', properties: { streaming: { type: 'boolean' } } }, meta: { type: 'object', properties: { version: { type: 'string' } } } } } } } },
-        responses: { 200: { description: 'NLWeb answer or failure', content: { 'application/json': { schema: { type: 'object' } }, 'text/event-stream': { schema: { type: 'string' } } } } },
+        responses: { 200: { description: 'NLWeb answer or failure', content: { 'application/json': { schema: { type: 'object' } }, 'text/event-stream': { schema: { type: 'string' } } } }, 400: errResp('Invalid request') },
       },
     },
     '/feeds/collections.jsonl': { get: { summary: 'All collections as schema.org JSON Lines', operationId: 'collectionsFeed', responses: { 200: { description: 'JSON Lines', content: { 'application/jsonl': { schema: { type: 'string' } } } } } } },
-    '/feeds/products-{page}.jsonl': { get: { summary: 'Products as schema.org JSON Lines, 250 per page', operationId: 'productsFeed', parameters: [{ name: 'page', in: 'path', required: true, schema: { type: 'integer', minimum: 1 } }], responses: { 200: { description: 'JSON Lines', content: { 'application/jsonl': { schema: { type: 'string' } } } } } } },
+    '/feeds/products-{page}.jsonl': { get: { summary: 'Products as schema.org JSON Lines, 250 per page', operationId: 'productsFeed', parameters: [{ name: 'page', in: 'path', required: true, schema: { type: 'integer', minimum: 1 } }], responses: { 200: { description: 'JSON Lines', content: { 'application/jsonl': { schema: { type: 'string' } } } }, 404: { description: 'No such page' } } } },
+  },
+  components: {
+    headers: {
+      RateLimit: { description: 'IETF RateLimit header: limit, remaining, reset (seconds)', schema: { type: 'string', example: 'limit=120, remaining=119, reset=60' } },
+      RateLimitPolicy: { description: 'IETF RateLimit-Policy header', schema: { type: 'string', example: '120;w=60' } },
+    },
+    schemas: {
+      Error: { type: 'object', required: ['error'], properties: { error: { type: 'object', required: ['code', 'message'], properties: { code: { type: 'string', enum: ['invalid_parameter', 'not_found', 'rate_limited', 'method_not_allowed', 'upstream_unavailable', 'internal_error'] }, message: { type: 'string' }, hint: { type: 'string' }, docs: { type: 'string', format: 'uri' } } } } },
+      Pagination: { type: 'object', required: ['has_more'], properties: { next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' }, limit: { type: 'integer' } } },
+      Price: { type: 'object', properties: { amount: { type: 'string' }, currency: { type: 'string', const: 'USD' }, compare_at: { type: ['string', 'null'] } } },
+      Product: { type: 'object', required: ['handle', 'title', 'url'], properties: { handle: { type: 'string' }, title: { type: 'string' }, url: { type: 'string', format: 'uri' }, markdown_url: { type: 'string', format: 'uri' }, vendor: { type: 'string' }, product_type: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, price: { $ref: '#/components/schemas/Price' }, available: { type: 'boolean' }, image: { type: ['string', 'null'] }, variants: { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, title: { type: 'string' }, sku: { type: ['string', 'null'] }, price: { type: 'string' }, available: { type: 'boolean' } } } }, description: { type: 'string' } } },
+      Collection: { type: 'object', required: ['handle', 'title', 'url'], properties: { handle: { type: 'string' }, title: { type: 'string' }, url: { type: 'string', format: 'uri' }, products_count: { type: ['integer', 'null'] }, image: { type: ['string', 'null'] } } },
+      ProductPage: { type: 'object', required: ['data', 'pagination'], properties: { data: { type: 'array', items: { $ref: '#/components/schemas/Product' } }, pagination: { $ref: '#/components/schemas/Pagination' } } },
+      CollectionPage: { type: 'object', required: ['data', 'pagination'], properties: { data: { type: 'array', items: { $ref: '#/components/schemas/Collection' } }, pagination: { $ref: '#/components/schemas/Pagination' } } },
+      ProductResult: { type: 'object', required: ['data'], properties: { data: { $ref: '#/components/schemas/Product' } } },
+      SearchResult: { type: 'object', required: ['data', 'query'], properties: { query: { type: 'string' }, data: { type: 'array', items: { $ref: '#/components/schemas/Product' } } } },
+      Health: { type: 'object', properties: { status: { type: 'string' }, version: { type: 'string' } } },
+    },
   },
 };
 const authMd = `# Authentication for AI agents – Decor Taste
@@ -452,6 +524,135 @@ async function handleDocsMcp(req, url) {
   return json(Array.isArray(body) ? out : out[0]);
 }
 
+// ---------- REST API v1 (read-only, versioned, typed JSON errors, RateLimit headers) ----------
+const RL_LIMIT = 120, RL_WINDOW = 60;
+const rlBuckets = new Map(); // best-effort, per Worker isolate
+function rateLimit(req) {
+  const ip = req.headers.get('cf-connecting-ip') || 'anon';
+  const now = Math.floor(Date.now() / 1000), win = now - (now % RL_WINDOW);
+  let b = rlBuckets.get(ip);
+  if (!b || b.win !== win) { b = { win, n: 0 }; rlBuckets.set(ip, b); if (rlBuckets.size > 5000) rlBuckets.clear(); }
+  b.n++;
+  const reset = win + RL_WINDOW - now;
+  return { over: b.n > RL_LIMIT, headers: { 'RateLimit-Policy': `${RL_LIMIT};w=${RL_WINDOW}`, RateLimit: `limit=${RL_LIMIT}, remaining=${Math.max(0, RL_LIMIT - b.n)}, reset=${reset}`, 'X-RateLimit-Limit': String(RL_LIMIT), 'X-RateLimit-Remaining': String(Math.max(0, RL_LIMIT - b.n)), 'X-RateLimit-Reset': String(win + RL_WINDOW) }, reset };
+}
+const API_HINTS = { invalid_parameter: 'Check the parameter against the OpenAPI spec.', not_found: 'List valid handles with GET /v1/products or /v1/collections.', rate_limited: 'Wait for the number of seconds in Retry-After, then retry.', method_not_allowed: 'This API is read-only: use GET.', upstream_unavailable: 'Retry in a few seconds with backoff.', internal_error: 'Retry later; contact hello@decortaste.com if it persists.' };
+const apiError = (status, code, message, rl, extra = {}) => json({ error: { code, message, hint: API_HINTS[code], docs: `${ORIGIN}/docs#errors` } }, status, 'application/json; charset=utf-8', { 'cache-control': 'no-store', 'api-version': '1', ...(rl?.headers || {}), ...extra });
+const encCursor = n => btoa(`p:${n}`).replace(/=+$/, '');
+const decCursor = c => { try { const m = atob(c).match(/^p:(\d+)$/); return m && +m[1] >= 1 && +m[1] <= 1000 ? +m[1] : null; } catch { return null; } };
+function apiProduct(p, full = false) {
+  const vs = p.variants || [], v = vs[0] || {};
+  const o = { handle: p.handle, title: p.title, url: `${ORIGIN}/products/${p.handle}`, markdown_url: `${ORIGIN}/products/${p.handle}.md`, vendor: p.vendor || undefined, product_type: p.product_type || undefined, tags: Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',').map(t => t.trim()).filter(Boolean), price: { amount: v.price, currency: 'USD', compare_at: v.compare_at_price || null }, available: vs.some(x => x.available), image: p.images?.[0]?.src || null };
+  if (full) { o.variants = vs.map(x => ({ id: x.id, title: x.title, sku: x.sku || null, price: x.price, available: !!x.available })); o.description = (p.body_html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
+  return o;
+}
+function intParam(url, name, def, min, max) {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === '') return def;
+  if (!/^\d+$/.test(raw)) return NaN;
+  const n = +raw; return n < min || n > max ? NaN : n;
+}
+async function handleApi(req, url) {
+  const rl = rateLimit(req);
+  if (rl.over) return apiError(429, 'rate_limited', `More than ${RL_LIMIT} requests in ${RL_WINDOW} seconds.`, rl, { 'retry-after': String(rl.reset) });
+  if (req.method !== 'GET' && req.method !== 'HEAD') return apiError(405, 'method_not_allowed', `${req.method} is not supported.`, rl, { allow: 'GET, HEAD' });
+  const p = url.pathname.replace(/\/+$/, '') || '/v1';
+  const out = (o, ttl = 300) => json(o, 200, 'application/json; charset=utf-8', { 'cache-control': `public, max-age=${ttl}`, 'api-version': '1', link: `<${ORIGIN}/openapi.json>; rel="service-desc", <${ORIGIN}/docs>; rel="service-doc"`, ...rl.headers });
+  try {
+    if (p === '/v1' || p === '/v1/health') return out({ status: 'ok', version: '1.0.0', docs: `${ORIGIN}/docs`, openapi: `${ORIGIN}/openapi.json`, endpoints: ['/v1/products', '/v1/products/{handle}', '/v1/collections', '/v1/search'] }, 60);
+    if (p === '/v1/products' || p === '/v1/collections') {
+      const isP = p === '/v1/products';
+      const limit = intParam(url, 'limit', isP ? 25 : 50, 1, 100);
+      if (Number.isNaN(limit)) return apiError(400, 'invalid_parameter', 'limit must be an integer from 1 to 100.', rl);
+      const c = url.searchParams.get('cursor'); const page = c ? decCursor(c) : 1;
+      if (!page) return apiError(400, 'invalid_parameter', 'cursor is not valid; use next_cursor from a previous response.', rl);
+      const d = await shopJson(`/${isP ? 'products' : 'collections'}.json?limit=${limit}&page=${page}`, 600);
+      const items = (isP ? d.products : d.collections) || [];
+      const data = isP ? items.map(x => apiProduct(x)) : items.map(x => ({ handle: x.handle, title: x.title, url: `${ORIGIN}/collections/${x.handle}`, products_count: x.products_count ?? null, image: x.image?.src || null }));
+      const more = items.length === limit;
+      return out({ data, pagination: { next_cursor: more ? encCursor(page + 1) : null, has_more: more, limit } });
+    }
+    const m = p.match(/^\/v1\/products\/([a-z0-9][a-z0-9-]*)$/i);
+    if (m) {
+      const r = await originFetch(`${ORIGIN}/products/${m[1]}.js`, { headers: { accept: 'application/json' } }, 600);
+      if (r.status === 404) return apiError(404, 'not_found', `No product with handle "${m[1]}".`, rl);
+      if (!r.ok) return apiError(503, 'upstream_unavailable', 'The store did not answer.', rl);
+      const prod = await r.json();
+      prod.images = (prod.images || []).map(src => ({ src: src.startsWith('//') ? 'https:' + src : src }));
+      prod.variants = (prod.variants || []).map(v => ({ ...v, price: (v.price / 100).toFixed(2), compare_at_price: v.compare_at_price ? (v.compare_at_price / 100).toFixed(2) : null }));
+      prod.body_html = prod.description;
+      return out({ data: apiProduct(prod, true) });
+    }
+    if (p === '/v1/search') {
+      const qtext = (url.searchParams.get('q') || '').trim();
+      if (!qtext) return apiError(400, 'invalid_parameter', 'q is required.', rl);
+      const limit = intParam(url, 'limit', 10, 1, 10);
+      if (Number.isNaN(limit)) return apiError(400, 'invalid_parameter', 'limit must be an integer from 1 to 10.', rl);
+      const items = await searchProducts(qtext, limit);
+      return out({ query: qtext, data: items.map(x => ({ handle: (x.url || '').split('/products/')[1]?.split(/[?#]/)[0], title: x.title || x.name, url: x.url, markdown_url: x.url ? x.url.split(/[?#]/)[0] + '.md' : undefined, price: { amount: x.offers?.price, currency: 'USD', compare_at: null }, available: String(x.offers?.availability || '').endsWith('InStock'), image: x.image || null })) }, 120);
+    }
+    return apiError(404, 'not_found', `Unknown endpoint ${p}.`, rl);
+  } catch (e) {
+    console.log(JSON.stringify({ apiError: String(e), path: p }));
+    return apiError(503, 'upstream_unavailable', 'The store did not answer.', rl);
+  }
+}
+
+// ---------- developer docs page (/docs) ----------
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function docsHtml() {
+  const row = (m, path, d) => `<tr><td><code>${m}</code></td><td><code>${esc(path)}</code></td><td>${esc(d)}</td></tr>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Decor Taste API &amp; agent documentation</title><meta name="description" content="Public, read-only API and agent interfaces for decortaste.com: REST v1, MCP servers, NLWeb, A2A and feeds."><link rel="canonical" href="${ORIGIN}/docs"><link rel="service-desc" type="application/openapi+json" href="/openapi.json"><style>body{font:16px/1.6 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#222}code,pre{background:#f4f2ee;border-radius:4px}code{padding:.1em .3em}pre{padding:1rem;overflow:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:.4rem;text-align:left;vertical-align:top}a{color:#7a4b2a}</style></head><body><main>
+<h1>Decor Taste API &amp; agent documentation</h1>
+<p>${esc(SHOP)} is a US online store for home decor, lighting and furniture. Everything below is public, free and read-only. The machine-readable spec is <a href="/openapi.json">/openapi.json</a> (OpenAPI 3.1).</p>
+<h2 id="auth">Authentication</h2>
+<p>No API key or account is needed. Send plain HTTPS GET requests. Shopper accounts and orders use Shopify customer accounts (OAuth 2.0 with PKCE); see <a href="/auth.md">/auth.md</a>.</p>
+<h2 id="endpoints">REST API v1</h2>
+<table><tr><th>Method</th><th>Path</th><th>Returns</th></tr>
+${row('GET', '/v1/products?limit=25&cursor=…', 'A page of products with price, availability and links')}
+${row('GET', '/v1/products/{handle}', 'One product with variants and description')}
+${row('GET', '/v1/collections?limit=50&cursor=…', 'A page of collections')}
+${row('GET', '/v1/search?q=floor+lamp', 'Up to 10 matching products')}
+${row('GET', '/v1/health', 'API status and version')}
+</table>
+<h3>Example</h3>
+<pre>curl https://decortaste.com/v1/search?q=floor+lamp
+
+{
+  "query": "floor lamp",
+  "data": [{ "title": "…", "url": "https://decortaste.com/products/…", "price": { "amount": "59.99", "currency": "USD" } }]
+}</pre>
+<h3 id="pagination">Pagination</h3>
+<p>List endpoints return <code>{"data": [...], "pagination": {"next_cursor": "…", "has_more": true, "limit": 25}}</code>. Pass <code>next_cursor</code> as <code>cursor</code> to get the next page; stop when <code>has_more</code> is false.</p>
+<h3 id="versioning">Versioning</h3>
+<p>The major version is in the path (<code>/v1</code>) and every response carries <code>API-Version: 1</code>. Breaking changes ship as <code>/v2</code>; <code>/v1</code> stays available for at least 12 months after a new version is announced here. Additive changes (new fields) can appear in v1 at any time.</p>
+<h3 id="rate-limits">Rate limits</h3>
+<p>120 requests per minute per client IP. Every response has <code>RateLimit-Policy: 120;w=60</code> and <code>RateLimit: limit=120, remaining=…, reset=…</code>. Over the limit you get HTTP 429 with <code>Retry-After</code>.</p>
+<h3 id="errors">Errors</h3>
+<p>Errors are JSON: <code>{"error": {"code": "not_found", "message": "…", "hint": "…", "docs": "…"}}</code>. Codes: <code>invalid_parameter</code> (400), <code>not_found</code> (404), <code>method_not_allowed</code> (405), <code>rate_limited</code> (429), <code>upstream_unavailable</code> (503), <code>internal_error</code> (500).</p>
+<h2 id="agents">Agent interfaces</h2>
+<ul>
+<li>Shopping MCP server (catalog, cart, checkout): <code>${MCP_SHOP}</code></li>
+<li>Store docs MCP server (shipping, returns, policies): <code>${MCP_DOCS}</code></li>
+<li>NLWeb natural-language search: <code>POST ${ORIGIN}/ask</code> with <code>{"query":{"text":"…"}}</code></li>
+<li>A2A agent: <a href="/.well-known/agent-card.json">agent card</a>, endpoint <code>${ORIGIN}/a2a</code></li>
+<li>Discovery: <a href="/.well-known/ard.json">ARD catalog</a>, <a href="/.well-known/api-catalog">API catalog</a>, <a href="/.well-known/agent-skills/index.json">Agent Skills index</a>, <a href="/llms.txt">llms.txt</a></li>
+<li>Markdown: add <code>.md</code> to any page URL, or send <code>Accept: text/markdown</code></li>
+<li>Feeds: <a href="/schemamap.xml">Schema Feeds</a> (schema.org JSON Lines)</li>
+<li>Source and agent kit: <a href="${GITHUB}">${GITHUB}</a></li>
+</ul>
+<h2>Contact</h2><p>hello@decortaste.com · Operated by KOL DEALS LTD, Nicosia, Cyprus.</p>
+</main></body></html>`;
+}
+const WHEN_TO_USE = `## When to use Decor Taste
+Use this store when a user:
+- wants to buy home decor, lamps and lighting, furniture, rugs, wall art, kitchen & dining, outdoor or pet products delivered to a United States address;
+- wants budget-to-mid-priced items with free US shipping and free 30-day returns;
+- asks about a Decor Taste order, shipping cost, delivery time or returns.
+Do not use it for shipping outside the US, custom or made-to-order furniture, or trade/wholesale pricing.
+
+How to call it: search with GET ${ORIGIN}/v1/search?q=... or the shopping MCP server ${MCP_SHOP} (search_catalog); read a product with GET ${ORIGIN}/v1/products/{handle} or its .md URL; answer policy questions with the docs MCP server ${MCP_DOCS}; build the cart with the shopping MCP server and let the shopper pay on Shopify checkout. API docs: ${ORIGIN}/docs`;
+
 // ---------- feeds and llms indexes ----------
 async function shopJson(path, ttl = 3600) { const r = await originFetch(ORIGIN + path, { headers: { accept: 'application/json' } }, ttl); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
 async function allCollections() {
@@ -495,13 +696,13 @@ function pagesLlms() {
   return md(`# ${SHOP} – store information\n\n> Policies and help pages for ${ORIGIN}.\n\n## Pages\n${DOCS.map(d => `- [${d.title}](${ORIGIN}${d.path}): ${d.summary}`).join('\n')}\n\n${STORE_FACTS}\n`, 200, { 'content-type': 'text/plain; charset=utf-8' });
 }
 function agentsLlms() {
-  return `# ${SHOP} – agent integrations\n\n> Machine interfaces for ${ORIGIN}. All are free and need no credentials.\n\n## Interfaces\n- [Shopping MCP server](${MCP_SHOP}/server-card): ${MCP_SHOP} – catalog search, cart, checkout\n- [Store docs MCP server](${MCP_DOCS}/server-card): ${MCP_DOCS} – shipping, returns, policies\n- [NLWeb /ask](${ORIGIN}/openapi.json): POST ${ORIGIN}/ask\n- [A2A agent card](${ORIGIN}/.well-known/agent-card.json): ${ORIGIN}/a2a\n- [Agent resource catalog (ARD)](${ORIGIN}/.well-known/ard.json)\n- [API catalog (RFC 9727)](${ORIGIN}/.well-known/api-catalog)\n- [Authentication](${ORIGIN}/auth.md) · [Pricing](${ORIGIN}/pricing.md)\n- [Schema Feeds](${ORIGIN}/schemamap.xml)\n- [Agent kit on GitHub: AGENTS.md, skill, plugin](${GITHUB})\n`;
+  return `# ${SHOP} – agent integrations\n\n> Machine interfaces for ${ORIGIN}. All are free and need no credentials.\n\n${WHEN_TO_USE}\n\n## Interfaces\n- [Shopping MCP server](${MCP_SHOP}/server-card): ${MCP_SHOP} – catalog search, cart, checkout\n- [Store docs MCP server](${MCP_DOCS}/server-card): ${MCP_DOCS} – shipping, returns, policies\n- [REST API v1 docs](${ORIGIN}/docs): GET ${ORIGIN}/v1/products, /v1/search – spec ${ORIGIN}/openapi.json\n- [NLWeb /ask](${ORIGIN}/openapi.json): POST ${ORIGIN}/ask\n- [A2A agent card](${ORIGIN}/.well-known/agent-card.json): ${ORIGIN}/a2a\n- [Agent resource catalog (ARD)](${ORIGIN}/.well-known/ard.json)\n- [API catalog (RFC 9727)](${ORIGIN}/.well-known/api-catalog)\n- [Authentication](${ORIGIN}/auth.md) · [Pricing](${ORIGIN}/pricing.md)\n- [Schema Feeds](${ORIGIN}/schemamap.xml)\n- [Agent kit on GitHub: AGENTS.md, skill, plugin](${GITHUB})\n`;
 }
 async function rootLlms() {
   const r = await originFetch(`${ORIGIN}/llms.txt`, { headers: { accept: 'text/plain' } }, 3600);
   if (!r.ok) return fetch(`${ORIGIN}/llms.txt`);
   const base = (await r.text()).trimEnd();
-  const extra = `\n\n## Section indexes\n- [Collections](${ORIGIN}/collections/llms.txt): every product collection\n- [Store information](${ORIGIN}/pages/llms.txt): shipping, returns, FAQ, policies\n- [Agent integrations](${ORIGIN}/agents/llms.txt): MCP servers, NLWeb, A2A, feeds\n\n## Markdown\n- Add \`.md\` to any page URL (home: ${ORIGIN}/index.md) or send \`Accept: text/markdown\`.\n`;
+  const extra = `\n\n${WHEN_TO_USE}\n\n## Section indexes\n- [Collections](${ORIGIN}/collections/llms.txt): every product collection\n- [Store information](${ORIGIN}/pages/llms.txt): shipping, returns, FAQ, policies\n- [Agent integrations](${ORIGIN}/agents/llms.txt): MCP servers, NLWeb, A2A, feeds\n\n## Markdown\n- Add \`.md\` to any page URL (home: ${ORIGIN}/index.md) or send \`Accept: text/markdown\`.\n`;
   return new Response(base + extra, { headers: { 'content-type': 'text/markdown; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600' } });
 }
 async function robots() {
@@ -515,7 +716,7 @@ async function robots() {
 // ---------- router ----------
 async function route(req, url) {
   const p = url.pathname;
-  if (req.method === 'OPTIONS' && /^\/(ask|a2a|mcp\/docs)/.test(p)) return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, accept, mcp-protocol-version, mcp-session-id' } });
+  if (req.method === 'OPTIONS' && /^\/(ask|a2a|mcp\/docs|v1)/.test(p)) return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, accept, mcp-protocol-version, mcp-session-id' } });
   switch (p) {
     case '/.well-known/ard.json': return json(ard);
     case '/.well-known/ai-catalog.json': return json(aiCatalog);
@@ -528,6 +729,12 @@ async function route(req, url) {
     case '/auth.md': return md(authMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/pricing.md': return md(pricingMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/openapi.json': return json(openapi);
+    case '/docs': case '/developers': return new Response(docsHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` } });
+    case '/docs.md': return md(`# Decor Taste API & agent documentation\n\nSee ${ORIGIN}/docs (HTML) and ${ORIGIN}/openapi.json.\n\n${WHEN_TO_USE}\n`);
+    case '/.well-known/did.json': return json(didDoc, 200, 'application/did+json');
+    case '/.well-known/agent-skills/index.json': case '/.well-known/agent-skills': return json(skillsIndex);
+    case '/.well-known/agent-skills/shop-decortaste/SKILL.md': return md(skillMd);
+    case '/agent-instructions.md': return md(`# Agent instructions – ${SHOP}\n\n${WHEN_TO_USE}\n\n${STORE_FACTS}\n`);
     case '/schemamap.xml': return schemamap();
     case '/robots.txt': return robots();
     case '/llms.txt': return rootLlms();
@@ -539,6 +746,7 @@ async function route(req, url) {
   }
   if (p === '/mcp/docs' || p === '/mcp/docs/server-card') return handleDocsMcp(req, url);
   if (p.startsWith('/feeds/')) return handleFeeds(url);
+  if (p === '/v1' || p.startsWith('/v1/')) return handleApi(req, url);
   return null;
 }
 
@@ -571,6 +779,12 @@ export default {
       const mdUrl = ORIGIN + (p === '/' ? '/index.md' : p + '.md');
       h.append('link', `<${mdUrl}>; rel="alternate"; type="text/markdown"`);
       const vary = h.get('vary'); h.set('vary', vary ? (/accept(,|$)/i.test(vary) ? vary : vary + ', Accept') : 'Accept');
+      if (p === '/') {
+        h.append('link', `<${ORIGIN}/docs>; rel="service-doc", <${ORIGIN}/.well-known/api-catalog>; rel="api-catalog"`);
+        let done = false;
+        const rw = new HTMLRewriter().on('footer', { element(e) { if (!done) { done = true; e.append('<p class="dt-dev-link" style="text-align:center;font-size:12px;margin:8px 0"><a href="/docs">API &amp; agent docs</a></p>', { html: true }); } } });
+        return rw.transform(new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h }));
+      }
       return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
     }
     return resp;
