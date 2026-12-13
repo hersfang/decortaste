@@ -13,16 +13,22 @@ const KEY_LOCATION = `https://${HOST}/${KEY}.txt`;
 const LAG_MINUTES = 60;          // only send changes older than this, so Shopify's sitemap has caught up
 const FIRST_RUN_MINUTES = 60;    // window for the very first run (no state yet)
 const MAX_CATCHUP_DAYS = 7;      // never look further back than this
-const UA = 'DecorTaste-IndexNow-Worker/1.1';
+const UA = 'Mozilla/5.0 (compatible; DecorTaste-IndexNow/1.2; +https://decortaste.com/agents/llms.txt)';
 
 function decode(s) {
   return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 }
 
+// Shopify answers bursts of bot-like requests with 429/430; retry with backoff.
 async function getText(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': UA } });
-  if (!r.ok) throw new Error(`${r.status} for ${url}`);
-  return r.text();
+  let r;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(res => setTimeout(res, 1500 * attempt));
+    r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/xml,text/xml;q=0.9,*/*;q=0.8' } });
+    if (r.ok) return r.text();
+    if (![403, 429, 430, 503].includes(r.status)) break;
+  }
+  throw new Error(`${r.status} for ${url}`);
 }
 
 async function childSitemaps() {
