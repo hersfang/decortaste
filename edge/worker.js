@@ -534,12 +534,6 @@ async function route(req, url) {
     case '/collections/llms.txt': return collectionsLlms();
     case '/pages/llms.txt': return pagesLlms();
     case '/agents/llms.txt': return md(agentsLlms(), 200, { 'content-type': 'text/plain; charset=utf-8' });
-    case '/__edge/diag': {
-      const paths = ['/robots.txt', '/llms.txt', '/collections.json?limit=1', '/products.json?limit=1', '/pages/about-us', '/search/suggest.json?q=lamp'];
-      const res = {};
-      for (const pa of paths) { const r = await originFetch(ORIGIN + pa); res[pa] = r.status + ' ' + (r.headers.get('content-type') || ''); }
-      return json(res, 200, undefined, { 'cache-control': 'no-store' });
-    }
     case '/ask': return handleAsk(req, url);
     case '/a2a': return handleA2A(req);
   }
@@ -565,7 +559,7 @@ export default {
       }
     } catch (e) {
       console.log(JSON.stringify({ error: String(e), path: p }));
-      if (p.startsWith('/.well-known/') || p.startsWith('/feeds/') || p === '/ask' || p.startsWith('/mcp/') || p === '/a2a') return json({ error: 'temporary error' }, 503);
+      if (p.startsWith('/.well-known/') || p.startsWith('/feeds/') || p === '/ask' || p.startsWith('/mcp/') || p === '/a2a') return json({ error: 'temporary error' }, 503, undefined, { 'cache-control': 'no-store' });
     }
     const resp = await fetch(req);
     // Markdown 404 for agents
