@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/plugin.schema.json",
+  "name": "decortaste",
+  "displayName": "Decor Taste",
+  "version": "1.0.0",
+  "description": "Shop Decor Taste (decortaste.com): home decor, lighting and furniture with free US shipping. Bundles the shop-decortaste skill and the store's MCP servers.",
+  "homepage": "https://decortaste.com",
+  "repository": "https://github.com/hersfang/decortaste",
+  "author": { "name": "KOL DEALS LTD (Decor Taste)", "email": "hello@decortaste.com", "url": "https://decortaste.com" },
+  "license": "MIT",
+  "keywords": ["shopping", "home decor", "lighting", "furniture", "mcp"],
+  "skills": ["skills/shop-decortaste"],
+  "mcpServers": {
+    "decortaste": { "type": "http", "url": "https://decortaste.com/api/ucp/mcp" },
+    "decortaste-docs": { "type": "http", "url": "https://decortaste.com/mcp/docs" }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "com.decortaste/shop",
+  "title": "Decor Taste Shopping",
+  "description": "Search the Decor Taste home decor catalog, build a cart and check out (US shipping).",
+  "version": "1.0.0",
+  "websiteUrl": "https://decortaste.com",
+  "repository": { "url": "https://github.com/hersfang/decortaste", "source": "github" },
+  "icons": [{ "src": "https://decortaste.com/cdn/shop/files/decor-taste-logo-light.png", "mimeType": "image/png" }],
+  "remotes": [{ "type": "streamable-http", "url": "https://decortaste.com/api/ucp/mcp" }]
+}

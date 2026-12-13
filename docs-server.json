@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "com.decortaste/docs",
+  "title": "Decor Taste Store Docs",
+  "description": "Search and read Decor Taste store docs: shipping, returns, FAQ, privacy, terms.",
+  "version": "1.0.0",
+  "websiteUrl": "https://decortaste.com",
+  "repository": { "url": "https://github.com/hersfang/decortaste", "source": "github" },
+  "icons": [{ "src": "https://decortaste.com/cdn/shop/files/decor-taste-logo-light.png", "mimeType": "image/png" }],
+  "remotes": [{ "type": "streamable-http", "url": "https://decortaste.com/mcp/docs" }]
+}
