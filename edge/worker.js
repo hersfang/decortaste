@@ -274,7 +274,7 @@ const openapi = {
   openapi: '3.1.0',
   info: {
     title: 'Decor Taste agent API', version: '1.0.0',
-    description: 'Read-only REST API (v1), NLWeb search and product feeds for decortaste.com. No authentication required. Versioning: the major version is in the URL path (/v1); breaking changes ship as /v2 and /v1 stays available for at least 12 months after /v2 is announced. Rate limit: about 120 requests per minute per client IP, enforced best-effort at each edge location and reported with RFC RateLimit headers. Errors use a typed JSON error object.',
+    description: 'Read-only REST API (v1), NLWeb search and product feeds for decortaste.com. No authentication required. Versioning: the major version is in the URL path (/v1); breaking changes ship as /v2 and /v1 stays available for at least 12 months after /v2 is announced. Deprecation policy: a deprecated endpoint is marked deprecated in this spec, announced at https://decortaste.com/docs#deprecation, and answers with Deprecation and Sunset headers until it is removed; nothing in v1 is deprecated today. Rate limit: about 120 requests per minute per client IP, enforced best-effort at each edge location and reported with RFC RateLimit headers. Errors use a typed JSON error object.',
     contact: { email: 'hello@decortaste.com', url: `${ORIGIN}/docs` }, license: { name: 'MIT', url: `${GITHUB}/blob/main/LICENSE` },
   },
   externalDocs: { url: `${ORIGIN}/docs` },
@@ -670,6 +670,8 @@ while (cursor !== null) {
 <p>List endpoints return <code>{"data": [...], "pagination": {"next_cursor": "…", "has_more": true, "limit": 25}}</code>. Pass <code>next_cursor</code> as <code>cursor</code> to get the next page; stop when <code>has_more</code> is false.</p>
 <h3 id="versioning">Versioning</h3>
 <p>The major version is in the path (<code>/v1</code>) and every response carries <code>API-Version: 1</code>. Breaking changes ship as <code>/v2</code>; <code>/v1</code> stays available for at least 12 months after a new version is announced here. Additive changes (new fields) can appear in v1 at any time.</p>
+<h3 id="deprecation">Deprecation and sunset policy</h3>
+<p>Before an endpoint is removed, it is marked <code>deprecated</code> in the OpenAPI spec and announced here, and its responses carry a <code>Deprecation</code> header (RFC 9745) and a <code>Sunset</code> header (RFC 8594) with the removal date, at least 12 months ahead. Nothing in v1 is deprecated today.</p>
 <h3 id="rate-limits">Rate limits</h3>
 <p>About 120 requests per minute per client IP, enforced best-effort at each edge location. Every response has <code>RateLimit-Policy: 120;w=60</code> and <code>RateLimit: limit=120, remaining=…, reset=…</code>. Over the limit you get HTTP 429 with <code>Retry-After</code>.</p>
 <h3 id="errors">Errors</h3>
@@ -709,6 +711,21 @@ while (cursor !== null) {
 </ul>
 <h2 id="contact">Contact</h2><p>hello@decortaste.com · Operated by KOL DEALS LTD, Nicosia, Cyprus.</p>
 </main></body></html>`;
+}
+// Markdown twin of docsHtml(), for /docs.md and agents that ask /docs for Markdown.
+function docsMd() {
+  const pres = [];
+  let h = docsHtml().split('<main>')[1].split('</main>')[0];
+  h = h.replace(/<pre>([\s\S]*?)<\/pre>/g, (_, c) => `\n@@PRE${pres.push(c) - 1}@@\n`);
+  h = h.replace(/<tr>([\s\S]*?)<\/tr>/g, (_, row) => {
+    const cells = [...row.matchAll(/<t[dh]>([\s\S]*?)<\/t[dh]>/g)].map(x => x[1].trim());
+    return `| ${cells.join(' | ')} |` + (row.includes('<th>') ? `\n|${' --- |'.repeat(cells.length)}` : '');
+  });
+  h = h.replace(/<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/g, (_, n, t) => `\n${'#'.repeat(+n)} ${t}\n`)
+    .replace(/<a href="([^"]+)">([\s\S]*?)<\/a>/g, (_, u, t) => `[${t}](${u.startsWith('http') ? u : ORIGIN + (u.startsWith('#') ? '/docs' : '') + u})`)
+    .replace(/<\/?code>/g, '`').replace(/<li>/g, '- ').replace(/<\/p>/g, '\n').replace(/<[^>]+>/g, '');
+  h = decode(h).replace(/@@PRE(\d+)@@/g, (_, i) => '```\n' + decode(pres[+i]) + '\n```');
+  return `${h.replace(/\n{3,}/g, '\n\n').trim()}\n\n${WHEN_TO_USE}\n`;
 }
 const WHEN_TO_USE = `## When to use Decor Taste
 Use this store when a user:
@@ -795,8 +812,8 @@ async function route(req, url) {
     case '/auth.md': return md(authMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/pricing.md': return md(pricingMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/openapi.json': return json(openapi);
-    case '/docs': case '/developers': return new Response(docsHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` } });
-    case '/docs.md': return md(`# Decor Taste API & agent documentation\n\nSee ${ORIGIN}/docs (HTML) and ${ORIGIN}/openapi.json.\n\n${WHEN_TO_USE}\n`);
+    case '/docs': case '/developers': if (wantsMarkdown(req, url)) return md(docsMd(), 200, { vary: 'Accept, User-Agent' }); return new Response(docsHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600', vary: 'Accept, User-Agent', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` } });
+    case '/docs.md': return md(docsMd());
     case '/.well-known/did.json': return json(didDoc, 200, 'application/did+json');
     case '/.well-known/agent-skills/index.json': case '/.well-known/agent-skills': return json(skillsIndex);
     case '/.well-known/agent-skills/shop-decortaste/SKILL.md': return md(skillMd);
