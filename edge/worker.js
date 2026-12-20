@@ -658,7 +658,7 @@ while (cursor !== null) {
 <h3 id="product-fields">Product fields</h3>
 <table><tr><th>Field</th><th>Meaning</th></tr>
 <tr><td><code>handle</code></td><td>Product identifier, used in the product URL and in <code>/v1/products/{handle}</code>.</td></tr>
-<tr><td><code>title</code>, <code>vendor</code>, <code>product_type</code>, <code>tags</code></td><td>Product name, brand and classification. Empty values are left out. Of these four, search results include only the title.</td></tr>
+<tr><td><code>title</code>, <code>vendor</code>, <code>product_type</code>, <code>tags</code></td><td>Product name, brand and classification. An empty vendor or product_type is left out; tags is an empty list when there are none. Of these four, search results include only the title.</td></tr>
 <tr><td><code>url</code>, <code>markdown_url</code></td><td>The product page for shoppers, and the same page as Markdown for agents.</td></tr>
 <tr><td><code>price</code></td><td><code>amount</code> is a decimal string in US dollars for the first variant (search shows the price from store search). <code>compare_at</code> is the earlier price, or null; it is always null in search results, so read the single product for it.</td></tr>
 <tr><td><code>available</code></td><td>True when at least one variant can be bought.</td></tr>
@@ -723,7 +723,7 @@ function docsMd() {
   });
   h = h.replace(/<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/g, (_, n, t) => `\n${'#'.repeat(+n)} ${t}\n`)
     .replace(/<a href="([^"]+)">([\s\S]*?)<\/a>/g, (_, u, t) => `[${t}](${u.startsWith('http') ? u : ORIGIN + (u.startsWith('#') ? '/docs' : '') + u})`)
-    .replace(/<\/?code>/g, '`').replace(/<li>/g, '- ').replace(/<\/p>/g, '\n').replace(/<[^>]+>/g, '');
+    .replace(/<\/?code>/g, '`').replace(/<ol>([\s\S]*?)<\/ol>/g, (_, b) => { let i = 0; return b.replace(/<li>/g, () => `${++i}. `); }).replace(/<li>/g, '- ').replace(/<\/p>/g, '\n').replace(/<[^>]+>/g, '');
   h = decode(h).replace(/@@PRE(\d+)@@/g, (_, i) => '```\n' + decode(pres[+i]) + '\n```');
   return `${h.replace(/\n{3,}/g, '\n\n').trim()}\n\n${WHEN_TO_USE}\n`;
 }
@@ -812,8 +812,8 @@ async function route(req, url) {
     case '/auth.md': return md(authMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/pricing.md': return md(pricingMd, 200, { 'cache-control': 'public, max-age=300' });
     case '/openapi.json': return json(openapi);
-    case '/docs': case '/developers': if (wantsMarkdown(req, url)) return md(docsMd(), 200, { vary: 'Accept, User-Agent' }); return new Response(docsHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600', vary: 'Accept, User-Agent', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` } });
-    case '/docs.md': return md(docsMd());
+    case '/docs': case '/docs/': case '/developers': if (wantsMarkdown(req, url)) return md(docsMd(), 200, { vary: 'Accept, User-Agent', 'cache-control': 'public, max-age=600', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` }); return new Response(docsHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600', vary: 'Accept, User-Agent', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` } });
+    case '/docs.md': return md(docsMd(), 200, { 'cache-control': 'public, max-age=600', link: `<${ORIGIN}/openapi.json>; rel="service-desc"` });
     case '/.well-known/did.json': return json(didDoc, 200, 'application/did+json');
     case '/.well-known/agent-skills/index.json': case '/.well-known/agent-skills': return json(skillsIndex);
     case '/.well-known/agent-skills/shop-decortaste/SKILL.md': return md(skillMd);
