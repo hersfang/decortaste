@@ -606,7 +606,7 @@ function docsHtml() {
   const row = (m, path, d) => `<tr><td><code>${m}</code></td><td><code>${esc(path)}</code></td><td>${esc(d)}</td></tr>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Decor Taste API &amp; agent documentation</title><meta name="description" content="Public, read-only API and agent interfaces for decortaste.com: REST v1, MCP servers, NLWeb, A2A and feeds."><link rel="canonical" href="${ORIGIN}/docs"><link rel="service-desc" type="application/openapi+json" href="/openapi.json"><style>body{font:16px/1.6 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#222}code,pre{background:#f4f2ee;border-radius:4px}code{padding:.1em .3em}pre{padding:1rem;overflow:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:.4rem;text-align:left;vertical-align:top}a{color:#7a4b2a}</style></head><body><main>
 <h1>Decor Taste API &amp; agent documentation</h1>
-<p>${esc(SHOP)} is a US online store for home decor, lighting and furniture. Everything below is public, free and read-only. The machine-readable spec is <a href="/openapi.json">/openapi.json</a> (OpenAPI 3.1).</p>
+<p>${esc(SHOP)} is a US online store for home decor, lighting and furniture. Everything below is public and free, and the REST API is read-only. The machine-readable spec is <a href="/openapi.json">/openapi.json</a> (OpenAPI 3.1).</p>
 <p>On this page: <a href="#quick-start">Quick start</a> · <a href="#auth">Authentication</a> · <a href="#endpoints">REST API v1</a> · <a href="#product-fields">Product fields</a> · <a href="#pagination">Pagination</a> · <a href="#rate-limits">Rate limits</a> · <a href="#errors">Errors</a> · <a href="#mcp">MCP servers</a> · <a href="#agents">Other agent interfaces</a> · <a href="#policies">Store policies</a></p>
 <h2 id="quick-start">Quick start</h2>
 <ol>
@@ -649,7 +649,7 @@ ${row('GET', '/v1/health', 'API status and version')}
 <pre>let cursor = "";
 while (cursor !== null) {
   const res = await fetch("https://decortaste.com/v1/products?limit=100" + (cursor ? "&amp;cursor=" + cursor : ""));
-  if (res.status === 429) { await new Promise(r =&gt; setTimeout(r, 1000 * Number(res.headers.get("retry-after")))); continue; }
+  if (res.status === 429) { await new Promise(r =&gt; setTimeout(r, 1000 * (Number(res.headers.get("retry-after")) || 60))); continue; }
   if (!res.ok) throw new Error((await res.json()).error.message);
   const { data, pagination } = await res.json();
   for (const product of data) console.log(product.title, product.price.amount);
@@ -657,14 +657,15 @@ while (cursor !== null) {
 }</pre>
 <h3 id="product-fields">Product fields</h3>
 <table><tr><th>Field</th><th>Meaning</th></tr>
-<tr><td><code>handle</code></td><td>Stable product identifier, used in the product URL and in <code>/v1/products/{handle}</code>.</td></tr>
-<tr><td><code>title</code>, <code>vendor</code>, <code>product_type</code>, <code>tags</code></td><td>Product name, brand and classification. Search results carry the title only.</td></tr>
+<tr><td><code>handle</code></td><td>Product identifier, used in the product URL and in <code>/v1/products/{handle}</code>.</td></tr>
+<tr><td><code>title</code>, <code>vendor</code>, <code>product_type</code>, <code>tags</code></td><td>Product name, brand and classification. Empty values are left out. Of these four, search results include only the title.</td></tr>
 <tr><td><code>url</code>, <code>markdown_url</code></td><td>The product page for shoppers, and the same page as Markdown for agents.</td></tr>
-<tr><td><code>price</code></td><td><code>amount</code> is a decimal string in US dollars for the first variant. <code>compare_at</code> is the earlier price, or null.</td></tr>
+<tr><td><code>price</code></td><td><code>amount</code> is a decimal string in US dollars for the first variant (search shows the price from store search). <code>compare_at</code> is the earlier price, or null; it is always null in search results, so read the single product for it.</td></tr>
 <tr><td><code>available</code></td><td>True when at least one variant can be bought.</td></tr>
+<tr><td><code>image</code></td><td>Address of the main product image, or null.</td></tr>
 <tr><td><code>variants</code>, <code>description</code></td><td>Only in the single-product response: each variant has <code>id</code>, <code>title</code>, <code>sku</code>, <code>price</code> and <code>available</code>.</td></tr>
 </table>
-<p>Responses can be cached for a few minutes, so confirm price and stock on the product page or in the cart before purchase.</p>
+<p>Responses can be up to about 15 minutes old, so confirm price and stock on the product page or in the cart before purchase.</p>
 <h3 id="pagination">Pagination</h3>
 <p>List endpoints return <code>{"data": [...], "pagination": {"next_cursor": "…", "has_more": true, "limit": 25}}</code>. Pass <code>next_cursor</code> as <code>cursor</code> to get the next page; stop when <code>has_more</code> is false.</p>
 <h3 id="versioning">Versioning</h3>
