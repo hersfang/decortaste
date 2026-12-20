@@ -607,6 +607,13 @@ function docsHtml() {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Decor Taste API &amp; agent documentation</title><meta name="description" content="Public, read-only API and agent interfaces for decortaste.com: REST v1, MCP servers, NLWeb, A2A and feeds."><link rel="canonical" href="${ORIGIN}/docs"><link rel="service-desc" type="application/openapi+json" href="/openapi.json"><style>body{font:16px/1.6 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#222}code,pre{background:#f4f2ee;border-radius:4px}code{padding:.1em .3em}pre{padding:1rem;overflow:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:.4rem;text-align:left;vertical-align:top}a{color:#7a4b2a}</style></head><body><main>
 <h1>Decor Taste API &amp; agent documentation</h1>
 <p>${esc(SHOP)} is a US online store for home decor, lighting and furniture. Everything below is public, free and read-only. The machine-readable spec is <a href="/openapi.json">/openapi.json</a> (OpenAPI 3.1).</p>
+<p>On this page: <a href="#quick-start">Quick start</a> · <a href="#auth">Authentication</a> · <a href="#endpoints">REST API v1</a> · <a href="#product-fields">Product fields</a> · <a href="#pagination">Pagination</a> · <a href="#rate-limits">Rate limits</a> · <a href="#errors">Errors</a> · <a href="#mcp">MCP servers</a> · <a href="#agents">Other agent interfaces</a> · <a href="#policies">Store policies</a></p>
+<h2 id="quick-start">Quick start</h2>
+<ol>
+<li>Search the catalog: <code>curl "${ORIGIN}/v1/search?q=floor+lamp&amp;limit=3"</code></li>
+<li>Take a <code>handle</code> from the results and read the full product: <code>curl ${ORIGIN}/v1/products/{handle}</code></li>
+<li>Send the shopper to the product <code>url</code>, or build a cart with the <a href="#mcp">shopping MCP server</a>. Payment always happens on Shopify checkout.</li>
+</ol>
 <h2 id="auth">Authentication</h2>
 <p>No API key or account is needed. Send plain HTTPS GET requests. Shopper accounts and orders use Shopify customer accounts (OAuth 2.0 with PKCE); see <a href="/auth.md">/auth.md</a>.</p>
 <h2 id="endpoints">REST API v1</h2>
@@ -617,13 +624,47 @@ ${row('GET', '/v1/collections?limit=50&cursor=…', 'A page of collections')}
 ${row('GET', '/v1/search?q=floor+lamp', 'Up to 10 matching products')}
 ${row('GET', '/v1/health', 'API status and version')}
 </table>
-<h3>Example</h3>
-<pre>curl https://decortaste.com/v1/search?q=floor+lamp
+<h3 id="parameters">Query parameters</h3>
+<table><tr><th>Parameter</th><th>Used by</th><th>Rules</th></tr>
+<tr><td><code>limit</code></td><td>products, collections, search</td><td>Integer. 1–100 for lists (default 25 products, 50 collections); 1–10 for search (default 10).</td></tr>
+<tr><td><code>cursor</code></td><td>products, collections</td><td>Opaque value taken from <code>pagination.next_cursor</code>. Leave it out for the first page.</td></tr>
+<tr><td><code>q</code></td><td>search</td><td>Required. Plain words that describe the item, for example <code>walnut nightstand</code>.</td></tr>
+</table>
+<h3 id="example">Example: search</h3>
+<pre>curl "https://decortaste.com/v1/search?q=floor+lamp&amp;limit=1"
 
 {
   "query": "floor lamp",
-  "data": [{ "title": "…", "url": "https://decortaste.com/products/…", "price": { "amount": "59.99", "currency": "USD" } }]
+  "data": [{
+    "handle": "example-floor-lamp",
+    "title": "Example Floor Lamp",
+    "url": "https://decortaste.com/products/example-floor-lamp",
+    "markdown_url": "https://decortaste.com/products/example-floor-lamp.md",
+    "price": { "amount": "55.99", "currency": "USD", "compare_at": null },
+    "available": true,
+    "image": "https://…"
+  }]
 }</pre>
+<h3 id="example-js">Example: read every page in JavaScript</h3>
+<pre>let cursor = "";
+while (cursor !== null) {
+  const res = await fetch("https://decortaste.com/v1/products?limit=100" + (cursor ? "&amp;cursor=" + cursor : ""));
+  if (res.status === 429) { await new Promise(r =&gt; setTimeout(r, 1000 * Number(res.headers.get("retry-after")))); continue; }
+  if (!res.ok) throw new Error((await res.json()).error.message);
+  const { data, pagination } = await res.json();
+  for (const product of data) console.log(product.title, product.price.amount);
+  cursor = pagination.next_cursor; // null on the last page
+}</pre>
+<h3 id="product-fields">Product fields</h3>
+<table><tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>handle</code></td><td>Stable product identifier, used in the product URL and in <code>/v1/products/{handle}</code>.</td></tr>
+<tr><td><code>title</code>, <code>vendor</code>, <code>product_type</code>, <code>tags</code></td><td>Product name, brand and classification. Search results carry the title only.</td></tr>
+<tr><td><code>url</code>, <code>markdown_url</code></td><td>The product page for shoppers, and the same page as Markdown for agents.</td></tr>
+<tr><td><code>price</code></td><td><code>amount</code> is a decimal string in US dollars for the first variant. <code>compare_at</code> is the earlier price, or null.</td></tr>
+<tr><td><code>available</code></td><td>True when at least one variant can be bought.</td></tr>
+<tr><td><code>variants</code>, <code>description</code></td><td>Only in the single-product response: each variant has <code>id</code>, <code>title</code>, <code>sku</code>, <code>price</code> and <code>available</code>.</td></tr>
+</table>
+<p>Responses can be cached for a few minutes, so confirm price and stock on the product page or in the cart before purchase.</p>
 <h3 id="pagination">Pagination</h3>
 <p>List endpoints return <code>{"data": [...], "pagination": {"next_cursor": "…", "has_more": true, "limit": 25}}</code>. Pass <code>next_cursor</code> as <code>cursor</code> to get the next page; stop when <code>has_more</code> is false.</p>
 <h3 id="versioning">Versioning</h3>
@@ -631,7 +672,23 @@ ${row('GET', '/v1/health', 'API status and version')}
 <h3 id="rate-limits">Rate limits</h3>
 <p>About 120 requests per minute per client IP, enforced best-effort at each edge location. Every response has <code>RateLimit-Policy: 120;w=60</code> and <code>RateLimit: limit=120, remaining=…, reset=…</code>. Over the limit you get HTTP 429 with <code>Retry-After</code>.</p>
 <h3 id="errors">Errors</h3>
-<p>Errors are JSON: <code>{"error": {"code": "not_found", "message": "…", "hint": "…", "docs": "…"}}</code>. Codes: <code>invalid_parameter</code> (400), <code>not_found</code> (404), <code>method_not_allowed</code> (405), <code>rate_limited</code> (429), <code>upstream_unavailable</code> (503), <code>internal_error</code> (500).</p>
+<p>Every error is JSON with the same shape: <code>{"error": {"code": "not_found", "message": "…", "hint": "…", "docs": "…"}}</code>. Branch on <code>code</code>; the message text can change.</p>
+<table><tr><th>Code</th><th>HTTP</th><th>What to do</th></tr>
+<tr><td><code>invalid_parameter</code></td><td>400</td><td>Fix the parameter named in the message. Do not retry unchanged.</td></tr>
+<tr><td><code>not_found</code></td><td>404</td><td>The handle or path does not exist. Search again for the product.</td></tr>
+<tr><td><code>method_not_allowed</code></td><td>405</td><td>The API is read-only: use GET.</td></tr>
+<tr><td><code>rate_limited</code></td><td>429</td><td>Wait for the seconds in <code>Retry-After</code>, then retry.</td></tr>
+<tr><td><code>internal_error</code></td><td>500</td><td>Retry later; email us if it continues.</td></tr>
+<tr><td><code>upstream_unavailable</code></td><td>503</td><td>The store did not answer. Retry with backoff.</td></tr>
+</table>
+<h2 id="mcp">MCP servers</h2>
+<p>Two public servers use Streamable HTTP and need no credentials. The shopping server searches the catalog, reads products, and creates carts and checkouts. The docs server answers questions about shipping, returns and policies with <code>search_docs</code> and <code>fetch_doc</code>.</p>
+<pre>{
+  "mcpServers": {
+    "decortaste": { "type": "http", "url": "${MCP_SHOP}" },
+    "decortaste-docs": { "type": "http", "url": "${MCP_DOCS}" }
+  }
+}</pre>
 <h2 id="agents">Agent interfaces</h2>
 <ul>
 <li>Shopping MCP server (catalog, cart, checkout): <code>${MCP_SHOP}</code></li>
@@ -643,7 +700,13 @@ ${row('GET', '/v1/health', 'API status and version')}
 <li>Feeds: <a href="/schemamap.xml">Schema Feeds</a> (schema.org JSON Lines)</li>
 <li>Source and agent kit: <a href="${GITHUB}">${GITHUB}</a></li>
 </ul>
-<h2>Contact</h2><p>hello@decortaste.com · Operated by KOL DEALS LTD, Nicosia, Cyprus.</p>
+<h2 id="policies">Store policies agents should know</h2>
+<ul>
+<li>Decor Taste ships to the United States only, and prices are in US dollars.</li>
+<li>Standard shipping is free on every order: orders ship within 1 business day and arrive 2–5 business days after shipping. Express is $9.90 and takes 1–2 business days.</li>
+<li>Returns are free within 30 days of delivery, in any condition. Refunds are issued within 5 business days of receiving the return.</li>
+</ul>
+<h2 id="contact">Contact</h2><p>hello@decortaste.com · Operated by KOL DEALS LTD, Nicosia, Cyprus.</p>
 </main></body></html>`;
 }
 const WHEN_TO_USE = `## When to use Decor Taste
