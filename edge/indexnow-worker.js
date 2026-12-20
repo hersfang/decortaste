@@ -1,140 +1,136 @@
-// Decor Taste – IndexNow auto-submit (Cloudflare Worker, hourly cron at minute 23,
-// away from the top of the hour, when Shopify tends to answer shared Cloudflare IPs with 429)
-// Each run submits every sitemap URL whose <lastmod> changed since the last
-// successful run (kept in KV), so a failed or skipped hour is caught up next time.
-// Each child sitemap is scanned in its own invocation (service binding SELF),
-// so every invocation stays well under the free plan's 10 ms CPU limit.
+// Decor Taste – IndexNow auto-submit (Cloudflare Worker, cron at minutes 23 and 37)
+// Asks the Shopify Admin API which products and collections changed since the last
+// finished window, and submits their URLs to IndexNow. The storefront is never fetched,
+// so Shopify's storefront bot protection does not apply.
 //
-// Bindings needed: KV namespace  -> STATE
-//                  Service (self) -> SELF  (points at this Worker)
+// A window is worked through in pages. If it does not finish in one run (first catch-up,
+// bulk edits), the position is kept in KV and the next run continues from there, so every
+// run stays inside the free plan's limits (50 subrequests, 10 ms CPU).
+//
+// Bindings needed: KV namespace -> STATE
+// Variables:       SHOP                  e.g. example.myshopify.com
+// Secrets:         SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET
+//                  (Dev Dashboard app installed on the store, scope read_products only)
 
 const HOST = 'decortaste.com';
 const KEY = 'ead3f2cedd653927139296b9fc116239';
 const KEY_LOCATION = `https://${HOST}/${KEY}.txt`;
-const LAG_MINUTES = 60;          // only send changes older than this, so Shopify's sitemap has caught up
+const API_VERSION = '2026-10';
+const LAG_MINUTES = 10;          // leave the newest changes for the next run, so pages are live
 const FIRST_RUN_MINUTES = 60;    // window for the very first run (no state yet)
-const MAX_CATCHUP_DAYS = 14;     // never look further back than this
-const RETRY_WAITS = [5, 15, 40]; // seconds between attempts when Shopify answers 429/430/403/503
-const SCAN_CONCURRENCY = 3;      // child sitemaps scanned at the same time
-const UA = 'Mozilla/5.0 (compatible; DecorTaste-IndexNow/1.2; +https://decortaste.com/agents/llms.txt)';
+const PAGE_SIZE = 250;
+const PAGES_PER_RUN = 10;        // at most 2,500 items a run
 
-function decode(s) {
-  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-}
+const QUERIES = {
+  products: `query($q:String!,$n:Int!,$after:String){ list:products(first:$n,after:$after,sortKey:UPDATED_AT,query:$q){ nodes{ url:onlineStoreUrl } pageInfo{ hasNextPage endCursor } } }`,
+  collections: `query($q:String!,$n:Int!,$after:String){ list:collections(first:$n,after:$after,sortKey:UPDATED_AT,query:$q){ nodes{ handle } pageInfo{ hasNextPage endCursor } } }`,
+};
+const FILTERS = {
+  products: "status:active AND published_status:published",
+  collections: "published_status:published",
+};
 
-const sleep = s => new Promise(res => setTimeout(res, s * 1000));
-
-// Shopify answers bursts of bot-like requests with 429/430; retry with backoff.
-async function getText(url, waits = RETRY_WAITS) {
-  for (let attempt = 0; ; attempt++) {
-    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/xml,text/xml;q=0.9,*/*;q=0.8' } });
-    if (r.ok) return r.text();
+async function getToken(env) {
+  for (const name of ['SHOP', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET']) {
+    if (!env[name]) throw new Error(`missing ${name}`);
+  }
+  const r = await fetch(`https://${env.SHOP}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.SHOPIFY_CLIENT_ID, client_secret: env.SHOPIFY_CLIENT_SECRET }),
+  });
+  if (!r.ok) {
     await r.body?.cancel();
-    if (attempt >= waits.length || ![403, 429, 430, 503].includes(r.status)) {
-      const extra = ['server', 'cf-mitigated', 'retry-after'].map(h => r.headers.get(h) && `${h}=${r.headers.get(h)}`).filter(Boolean).join(' ');
-      throw new Error(`${r.status} for ${url} after ${attempt + 1} tries${extra ? ` (${extra})` : ''}`);
-    }
-    await sleep(waits[attempt]);
+    throw new Error(`token request answered ${r.status}`);
   }
+  const { access_token: token } = await r.json();
+  if (!token) throw new Error('token response without access_token');
+  return token;
 }
 
-async function childSitemaps() {
-  const index = await getText(`https://${HOST}/sitemap.xml`);
-  return [...index.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => decode(m[1])).filter(u => !u.includes('agentic'));
-}
-
-// Cheap scan: jump from <lastmod> to <lastmod>, read the <loc> just before it.
-function scanSitemap(xml, from, to) {
-  const urls = [];
-  let scanned = 0;
-  let i = 0;
-  while ((i = xml.indexOf('<lastmod>', i)) !== -1) {
-    const end = xml.indexOf('</lastmod>', i);
-    if (end === -1) break;
-    const t = Date.parse(xml.slice(i + 9, end));
-    const locStart = xml.lastIndexOf('<loc>', i);
-    const locEnd = locStart === -1 ? -1 : xml.indexOf('</loc>', locStart);
-    scanned++;
-    if (locEnd !== -1 && locEnd < i && t >= from && t < to) {
-      const loc = decode(xml.slice(locStart + 5, locEnd));
-      if (!loc.includes('/pages/indexnow-key')) urls.push(loc);
-    }
-    i = end + 10;
+async function fetchPage(env, token, kind, from, to, after) {
+  const q = `${FILTERS[kind]} AND updated_at:>='${new Date(from).toISOString()}' AND updated_at:<'${new Date(to).toISOString()}'`;
+  const r = await fetch(`https://${env.SHOP}/admin/api/${API_VERSION}/graphql.json`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
+    body: JSON.stringify({ query: QUERIES[kind], variables: { q, n: PAGE_SIZE, after } }),
+  });
+  if (!r.ok) {
+    await r.body?.cancel();
+    throw new Error(`Admin API answered ${r.status} for ${kind}`);
   }
-  return { urls, scanned };
-}
-
-async function collect(env, from, to) {
-  const subs = await childSitemaps();
-  const parts = [];
-  for (let i = 0; i < subs.length; i += SCAN_CONCURRENCY) {
-    parts.push(...await Promise.all(subs.slice(i, i + SCAN_CONCURRENCY).map(async s => {
-      const q = new URLSearchParams({ sm: s, from: String(from), to: String(to) });
-      const r = await env.SELF.fetch(`https://self/scan?${q}`);
-      if (!r.ok) throw new Error(`scan ${r.status} for ${s}: ${(await r.text()).slice(0, 200)}`);
-      return r.json();
-    })));
-  }
-  const urls = [...new Set(parts.flatMap(p => p.urls))];
-  return { urls, scanned: parts.reduce((a, p) => a + p.scanned, 0), sitemaps: subs.length };
+  const body = await r.json();
+  if (body.errors) throw new Error(`Admin API error for ${kind}: ${JSON.stringify(body.errors).slice(0, 300)}`);
+  // A filter Shopify does not understand is ignored with a warning: stop instead of submitting everything.
+  const warnings = (body.extensions?.search || []).flatMap(s => s.warnings || []);
+  if (warnings.length) throw new Error(`Admin API search warning for ${kind}: ${JSON.stringify(warnings).slice(0, 300)}`);
+  const { nodes, pageInfo } = body.data.list;
+  const urls = nodes.map(n => (kind === 'products' ? n.url : `https://${HOST}/collections/${n.handle}`)).filter(Boolean);
+  return { urls, next: pageInfo.hasNextPage ? pageInfo.endCursor : null };
 }
 
 async function submit(urls) {
-  const results = [];
-  for (let i = 0; i < urls.length; i += 10000) {
-    const r = await fetch('https://api.indexnow.org/indexnow', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8', 'User-Agent': UA },
-      body: JSON.stringify({ host: HOST, key: KEY, keyLocation: KEY_LOCATION, urlList: urls.slice(i, i + 10000) }),
-    });
-    results.push({ count: Math.min(10000, urls.length - i), status: r.status, body: (await r.text()).slice(0, 200) });
-  }
-  return results;
+  const r = await fetch('https://api.indexnow.org/indexnow', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ host: HOST, key: KEY, keyLocation: KEY_LOCATION, urlList: urls }),
+  });
+  const text = (await r.text()).slice(0, 200);
+  if (r.status !== 200 && r.status !== 202) throw new Error(`IndexNow answered ${r.status}: ${text}`);
 }
 
-async function cronRun(env, scheduledTime) {
-  const to = scheduledTime - LAG_MINUTES * 60000;
-  const saved = Number(await env.STATE.get('last_to')) || 0;
-  const from = Math.max(saved || to - FIRST_RUN_MINUTES * 60000, to - MAX_CATCHUP_DAYS * 86400000);
-  if (to <= from) return;
-  let summary;
-  try {
-    const { urls, scanned, sitemaps } = await collect(env, from, to);
-    const results = urls.length ? await submit(urls) : [];
-    // Advance the window only if every batch was accepted (200/202); otherwise retry next hour.
-    const ok = results.every(r => r.status === 200 || r.status === 202);
-    if (ok) await env.STATE.put('last_to', String(to));
-    summary = { at: new Date().toISOString(), from: new Date(from).toISOString(), to: new Date(to).toISOString(), sitemaps, scanned, changed: urls.length, results, advanced: ok, sample: urls.slice(0, 5) };
-  } catch (e) {
-    summary = { at: new Date().toISOString(), from: new Date(from).toISOString(), to: new Date(to).toISOString(), error: String(e), advanced: false };
+async function run(env, now) {
+  // job = the window being worked on: { from, to, kind, after }
+  let job = JSON.parse((await env.STATE.get('job')) || 'null');
+  if (!job) {
+    const to = now - LAG_MINUTES * 60000;
+    const from = Number(await env.STATE.get('last_to')) || to - FIRST_RUN_MINUTES * 60000;
+    if (to <= from) return;
+    job = { from, to, kind: 'products', after: null };
   }
+  const summary = { from: new Date(job.from).toISOString(), to: new Date(job.to).toISOString(), submitted: 0, finished: false };
+  try {
+    const token = await getToken(env);
+    const urls = [];
+    let next = job;
+    for (let page = 0; page < PAGES_PER_RUN && next; page++) {
+      const res = await fetchPage(env, token, next.kind, next.from, next.to, next.after);
+      urls.push(...res.urls);
+      if (res.next) next = { ...next, after: res.next };
+      else if (next.kind === 'products') next = { ...next, kind: 'collections', after: null };
+      else next = null;
+    }
+    if (urls.length) await submit(urls);
+    summary.submitted = urls.length;
+    summary.sample = urls.slice(0, 5);
+    // Save the position only after IndexNow accepted the URLs; a failed run repeats its pages.
+    if (next) {
+      await env.STATE.put('job', JSON.stringify(next));
+    } else {
+      await env.STATE.put('last_to', String(job.to));
+      await env.STATE.delete('job');
+      summary.finished = true;
+    }
+  } catch (e) {
+    summary.error = String(e);
+  }
+  summary.at = new Date().toISOString();
   await env.STATE.put('last_run', JSON.stringify(summary));
   console.log(JSON.stringify(summary));
 }
 
 export default {
   async scheduled(event, env) {
-    await cronRun(env, event.scheduledTime);
+    await run(env, event.scheduledTime);
   },
+  // Read-only status. Nothing can be triggered from the web.
   async fetch(request, env) {
-    const u = new URL(request.url);
-    const json = o => new Response(JSON.stringify(o, null, 2), { headers: { 'content-type': 'application/json' } });
-    if (u.pathname === '/scan') {
-      const sm = u.searchParams.get('sm') || '';
-      if (!sm.startsWith(`https://${HOST}/sitemap`)) return new Response('bad sitemap', { status: 400 });
-      try {
-        return json(scanSitemap(await getText(sm), Number(u.searchParams.get('from')), Number(u.searchParams.get('to'))));
-      } catch (e) {
-        return new Response(String(e), { status: 502 });
-      }
-    }
-    if (u.pathname === '/status') {
-      return json({ last_to: new Date(Number(await env.STATE.get('last_to')) || 0).toISOString(), last_run: JSON.parse((await env.STATE.get('last_run')) || 'null') });
-    }
-    // Dry run: shows what changed in the last N minutes (default 60, max 1 day). Never submits.
-    const minutes = Math.min(Number(u.searchParams.get('minutes')) || 60, 1440);
-    const now = Date.now();
-    const { urls, scanned, sitemaps } = await collect(env, now - minutes * 60000, now);
-    return json({ dryRun: true, minutes, sitemaps, scanned, changed: urls.length, sample: urls.slice(0, 10) });
+    if (new URL(request.url).pathname !== '/status') return new Response('Not found', { status: 404 });
+    const status = {
+      last_to: new Date(Number(await env.STATE.get('last_to')) || 0).toISOString(),
+      in_progress: Boolean(await env.STATE.get('job')),
+      last_run: JSON.parse((await env.STATE.get('last_run')) || 'null'),
+    };
+    return new Response(JSON.stringify(status, null, 2), { headers: { 'content-type': 'application/json' } });
   },
 };
