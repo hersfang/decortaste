@@ -20,6 +20,7 @@ const LAG_MINUTES = 10;          // leave the newest changes for the next run, s
 const FIRST_RUN_MINUTES = 60;    // window for the very first run (no state yet)
 const PAGE_SIZE = 250;
 const PAGES_PER_RUN = 10;        // at most 2,500 items a run
+const MAX_FAILS = 3;             // after this many failures in a row, recover (see run)
 
 const QUERIES = {
   products: `query($q:String!,$n:Int!,$after:String){ list:products(first:$n,after:$after,sortKey:UPDATED_AT,query:$q){ nodes{ url:onlineStoreUrl } pageInfo{ hasNextPage endCursor } } }`,
@@ -76,12 +77,25 @@ async function submit(urls) {
     body: JSON.stringify({ host: HOST, key: KEY, keyLocation: KEY_LOCATION, urlList: urls }),
   });
   const text = (await r.text()).slice(0, 200);
-  if (r.status !== 200 && r.status !== 202) throw new Error(`IndexNow answered ${r.status}: ${text}`);
+  if (r.status !== 200 && r.status !== 202) {
+    const e = new Error(`IndexNow answered ${r.status}: ${text}`);
+    e.rejected = r.status === 400 || r.status === 422; // these URLs will never be accepted
+    throw e;
+  }
+}
+
+async function readJob(env) {
+  try {
+    const job = JSON.parse((await env.STATE.get('job')) || 'null');
+    return job && QUERIES[job.kind] && job.from < job.to ? job : null;
+  } catch {
+    return null; // unreadable: start again from last_to
+  }
 }
 
 async function run(env, now) {
-  // job = the window being worked on: { from, to, kind, after }
-  let job = JSON.parse((await env.STATE.get('job')) || 'null');
+  // job = the window being worked on: { from, to, kind, after, fails }
+  let job = await readJob(env);
   if (!job) {
     const to = now - LAG_MINUTES * 60000;
     const from = Number(await env.STATE.get('last_to')) || to - FIRST_RUN_MINUTES * 60000;
@@ -89,10 +103,10 @@ async function run(env, now) {
     job = { from, to, kind: 'products', after: null };
   }
   const summary = { from: new Date(job.from).toISOString(), to: new Date(job.to).toISOString(), submitted: 0, finished: false };
+  let next = job;
   try {
     const token = await getToken(env);
     const urls = [];
-    let next = job;
     for (let page = 0; page < PAGES_PER_RUN && next; page++) {
       const res = await fetchPage(env, token, next.kind, next.from, next.to, next.after);
       urls.push(...res.urls);
@@ -100,12 +114,19 @@ async function run(env, now) {
       else if (next.kind === 'products') next = { ...next, kind: 'collections', after: null };
       else next = null;
     }
-    if (urls.length) await submit(urls);
-    summary.submitted = urls.length;
+    try {
+      if (urls.length) await submit(urls);
+      summary.submitted = urls.length;
+    } catch (e) {
+      // IndexNow keeps refusing this batch: report it and move on, or nothing after it is ever sent.
+      if (!e.rejected || (job.fails || 0) + 1 < MAX_FAILS) throw e;
+      summary.skipped = urls.length;
+      summary.error = String(e);
+    }
     summary.sample = urls.slice(0, 5);
     // Save the position only after IndexNow accepted the URLs; a failed run repeats its pages.
     if (next) {
-      await env.STATE.put('job', JSON.stringify(next));
+      await env.STATE.put('job', JSON.stringify({ ...next, fails: 0 }));
     } else {
       await env.STATE.put('last_to', String(job.to));
       await env.STATE.delete('job');
@@ -113,6 +134,10 @@ async function run(env, now) {
     }
   } catch (e) {
     summary.error = String(e);
+    // Keep the position. After MAX_FAILS page errors in a row the saved cursor may be bad: redo the window from its start.
+    const fails = (job.fails || 0) + 1;
+    const badCursor = job.after && fails >= MAX_FAILS && /^Error: Admin API error/.test(summary.error);
+    await env.STATE.put('job', JSON.stringify(badCursor ? { ...job, kind: 'products', after: null, fails: 0 } : { ...job, fails }));
   }
   summary.at = new Date().toISOString();
   await env.STATE.put('last_run', JSON.stringify(summary));

@@ -26,7 +26,7 @@ Auth details: [auth.md](https://decortaste.com/auth.md) · Pricing: [pricing.md]
 - [`server.json`](server.json) – MCP Registry entry for `com.decortaste/shop`
 - [`docs-server.json`](docs-server.json) – MCP Registry entry for `com.decortaste/docs`
 - [`edge/worker.js`](edge/worker.js) – the Cloudflare Worker that serves the agent endpoints in front of the Shopify store
-- [`edge/indexnow-worker.js`](edge/indexnow-worker.js) – hourly IndexNow submitter
+- [`edge/indexnow-worker.js`](edge/indexnow-worker.js) – IndexNow submitter, twice an hour; reads changes from the Shopify Admin API (not deployed until its credentials are set)
 
 ## Quick start (MCP)
 ```json
